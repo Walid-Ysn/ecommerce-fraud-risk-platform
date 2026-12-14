@@ -12,3 +12,5 @@ data/history/
 data/inbox/*
 !data/inbox/.gitkeep
 logs/
+models/
+reports/

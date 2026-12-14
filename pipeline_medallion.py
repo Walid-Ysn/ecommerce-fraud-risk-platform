@@ -5,6 +5,7 @@ import json
 from deltalake import DeltaTable, write_deltalake
 from kafka import KafkaConsumer
 import pandas as pd
+import pyarrow as pa
 
 from ingestion.exchange_rates import (
     DEFAULT_FALLBACK_PATH,
@@ -66,7 +67,8 @@ def create_gold_kpis(silver_transactions):
 
 
 def write_delta_table(path, dataframe):
-    write_deltalake(path, dataframe, mode="overwrite", schema_mode="overwrite")
+    write_deltalake(path, pa.Table.from_pandas(dataframe, preserve_index=False),
+                    mode="overwrite", schema_mode="overwrite")
 
 
 def main():
