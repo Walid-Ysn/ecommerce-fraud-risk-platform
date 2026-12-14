@@ -66,3 +66,40 @@ services:
       --duplicate-rate 0.01 --output /app/data/inbox/transactions.jsonl
     volumes:
       - ./data/inbox:/app/data/inbox
+
+  # --- Partie M2 (profil "m2") ------------------------------------------------
+  # Chaîne batch : Bronze -> Silver -> Gold -> modèle -> scores -> cube.
+  pipeline:
+    profiles: ["m2"]
+    build: &m2build
+      context: .
+      dockerfile: docker/pipeline.Dockerfile
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment: &m2env
+      KAFKA_BOOTSTRAP: kafka:29092
+      LAKE_DIR: /state/lakehouse
+      MODEL_DIR: /state/models
+      REPORTS_DIR: /state/reports
+      HISTORY_CSV: /state/history.csv
+    volumes:
+      - m2state:/state
+
+  # Chemin temps réel (Spark Structured Streaming). Télécharge le connecteur Kafka au 1er lancement.
+  speed:
+    profiles: ["m2"]
+    build: *m2build
+    command: python -m pipeline.streaming_scoring
+    restart: on-failure
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment: *m2env
+    volumes:
+      - m2state:/state
+      - ivycache:/root/.ivy2
+
+volumes:
+  m2state:
+  ivycache:

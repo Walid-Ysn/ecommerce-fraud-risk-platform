@@ -1,5 +1,6 @@
 """Accès aux tables Delta (delta-rs) : écritures idempotentes et sûres."""
 import contextlib
+import warnings
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -14,6 +15,7 @@ except ImportError:  # Windows sans Docker : un seul processus à la fois
     fcntl = None
 
 _depth = 0
+warnings.filterwarnings("ignore", message="The pyarrow engine")
 
 
 @contextlib.contextmanager

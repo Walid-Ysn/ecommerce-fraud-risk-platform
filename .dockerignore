@@ -4,3 +4,5 @@
 lakehouse
 data
 **/__pycache__
+models
+reports
