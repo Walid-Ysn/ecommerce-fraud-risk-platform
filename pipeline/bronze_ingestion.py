@@ -19,6 +19,7 @@ from common import config, lake, schema
 from ingestion.exchange_rates import DEFAULT_FALLBACK_PATH, load_exchange_rate_rows
 
 log = logging.getLogger("bronze")
+logging.getLogger("kafka").setLevel(logging.WARNING)
 
 
 def _scrub(payload: str) -> str:
@@ -73,30 +74,54 @@ def ingest_jsonl(path) -> int:
     return added
 
 
-def ingest_kafka(idle_ms: int = 5000, max_messages: int = 200_000) -> int:
-    """Lit ce qui est arrivé depuis le dernier passage, puis valide l'offset.
+def read_up_to_now(consumer, topic: str, max_messages: int = 200_000, idle_polls: int = 5):
+    """Lit jusqu'aux offsets présents au démarrage, même si le producteur continue.
 
-    L'offset n'est validé qu'APRÈS l'écriture : en cas d'arrêt brutal le lot est
-    relu, et la clé topic-partition-offset évite de le dupliquer.
+    Retourne (messages, clés). `consumer` doit être sans abonnement préalable.
     """
-    from kafka import KafkaConsumer
+    from kafka import TopicPartition
 
-    consumer = KafkaConsumer(
-        config.KAFKA_TOPIC, bootstrap_servers=config.KAFKA_BOOTSTRAP,
-        group_id="bronze-ingestion", enable_auto_commit=False,
-        auto_offset_reset="earliest", consumer_timeout_ms=idle_ms)
-    payloads, keys = [], []
+    partitions = [TopicPartition(topic, p) for p in sorted(consumer.partitions_for_topic(topic) or [])]
+    if not partitions:
+        return [], []
+    consumer.assign(partitions)
+    end = consumer.end_offsets(partitions)          # borne figée pour ce passage
+    payloads, keys, empty = [], [], 0
+    while (len(payloads) < max_messages and empty < idle_polls
+           and any(consumer.position(tp) < end[tp] for tp in partitions)):
+        batches = consumer.poll(timeout_ms=1000, max_records=2000)
+        empty = 0 if batches else empty + 1
+        for tp, messages in batches.items():
+            for message in messages:
+                if message.offset < end[tp]:
+                    payloads.append(message.value.decode("utf-8", errors="replace"))
+                    keys.append(f"{message.topic}-{message.partition}-{message.offset}")
+    return payloads, keys
+
+
+def ingest_kafka(max_messages: int = 200_000) -> int:
+    """Lit ce qui est arrivé depuis le dernier passage, puis valide les offsets.
+
+    Les offsets ne sont validés qu'APRÈS l'écriture : en cas d'arrêt brutal le lot
+    est relu, et la clé topic-partition-offset évite de le dupliquer.
+    """
+    from kafka import KafkaConsumer, TopicPartition
+    from kafka.structs import OffsetAndMetadata
+
+    consumer = KafkaConsumer(bootstrap_servers=config.KAFKA_BOOTSTRAP, group_id="bronze-ingestion",
+                             enable_auto_commit=False, auto_offset_reset="earliest")
+    added = 0
     try:
-        for message in consumer:
-            payloads.append(message.value.decode("utf-8", errors="replace"))
-            keys.append(f"{message.topic}-{message.partition}-{message.offset}")
-            if len(payloads) >= max_messages:   # le producteur continu ne s'arrête jamais
-                break
-        added = 0
+        payloads, keys = read_up_to_now(consumer, config.KAFKA_TOPIC, max_messages)
         if payloads:
             added = lake.upsert("bronze.transactions_raw", to_bronze(payloads, keys, "stream"),
                                 "event_key", update=False)
-            consumer.commit()
+            last = {}
+            for key in keys:
+                topic, partition, offset = key.rsplit("-", 2)
+                tp = TopicPartition(topic, int(partition))
+                last[tp] = max(last.get(tp, 0), int(offset) + 1)
+            consumer.commit({tp: OffsetAndMetadata(offset, "") for tp, offset in last.items()})
     finally:
         consumer.close()
     log.info("Kafka : %d messages lus, %d ajoutés en Bronze", len(payloads), added)
