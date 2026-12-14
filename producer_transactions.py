@@ -1,39 +1,125 @@
-from datetime import datetime
+import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
+import itertools
 import json
 import random
-import time
+
 from kafka import KafkaProducer
 
-producer = KafkaProducer(
-    bootstrap_servers="localhost:9092",
-    value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-)
+
+TOPIC = "transactions"
+DEFAULT_COUNT = 50
+DEFAULT_SEED = 42
+DEFAULT_BATCH_SIZE = 1000
+BASE_EVENT_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 CURRENCIES = ["USD", "GBP", "MAD", "JPY", "CHF", "CAD"]
 COUNTRIES = ["US", "UK", "MA", "JP", "CH", "CA"]
 
-print("🚀 Démarrage du flux de transactions vers Kafka (topic: transactions)...")
 
-for i in range(1, 51):  # Envoie 50 transactions de test
-  raw_email = f"client_{random.randint(1, 15)}@exemple.com"
-  # Conformité RGPD dès l'ingestion : pseudonymisation SHA-256
-  customer_hash = hashlib.sha256(raw_email.encode()).hexdigest()[:16]
+def positive_int(value):
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return count
 
-  idx = random.randint(0, len(CURRENCIES) - 1)
-  tx = {
-      "transaction_id": f"TX-{10000 + i}",
-      "customer_id_hash": customer_hash,
-      "amount": round(random.uniform(15.0, 2500.0), 2),
-      "currency": CURRENCIES[idx],
-      "country": COUNTRIES[idx],
-      "event_timestamp": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
-      "is_fraud_simulated": 1 if random.random() < 0.08 else 0,
-  }
 
-  producer.send("transactions", value=tx)
-  print(f"Envoyé : {tx['transaction_id']} | {tx['amount']} {tx['currency']}")
-  time.sleep(0.1)
+def iter_transactions(count=DEFAULT_COUNT, seed=DEFAULT_SEED):
+    if count < 1:
+        raise ValueError("count must be a positive integer")
 
-producer.flush()
-print("✅ 50 transactions envoyées dans Kafka.")
+    rng = random.Random(seed)
+    for index in range(1, count + 1):
+        raw_email = f"client_{rng.randint(1, 15)}@exemple.com"
+        customer_hash = hashlib.sha256(raw_email.encode()).hexdigest()[:16]
+        currency_index = rng.randrange(len(CURRENCIES))
+        event_timestamp = (
+            BASE_EVENT_TIME + timedelta(seconds=index - 1)
+        ).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+        yield {
+            "transaction_id": f"TX-{seed}-{index:09d}",
+            "customer_id_hash": customer_hash,
+            "amount": round(rng.uniform(15.0, 2500.0), 2),
+            "currency": CURRENCIES[currency_index],
+            "country": COUNTRIES[currency_index],
+            "event_timestamp": event_timestamp,
+            "is_fraud_simulated": 1 if rng.random() < 0.08 else 0,
+            "schema_version": 1,
+            "source_system": "simulator",
+        }
+
+
+def send_transactions(producer, transactions, batch_size=DEFAULT_BATCH_SIZE):
+    if batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+
+    sent_count = 0
+    transaction_iterator = iter(transactions)
+    while True:
+        batch = list(itertools.islice(transaction_iterator, batch_size))
+        if not batch:
+            return sent_count
+
+        futures = [
+            producer.send(TOPIC, value=transaction) for transaction in batch
+        ]
+        producer.flush(timeout=60)
+        for future in futures:
+            future.get(timeout=60)
+
+        sent_count += len(batch)
+        print(f"Envoyées : {sent_count} transactions")
+
+
+def build_argument_parser():
+    parser = argparse.ArgumentParser(
+        description="Publie des transactions synthétiques vers Kafka."
+    )
+    parser.add_argument(
+        "--count",
+        type=positive_int,
+        default=DEFAULT_COUNT,
+        help=f"nombre de transactions (défaut : {DEFAULT_COUNT})",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help=f"graine de génération reproductible (défaut : {DEFAULT_SEED})",
+    )
+    return parser
+
+
+def main(argv=None):
+    args = build_argument_parser().parse_args(argv)
+    producer = KafkaProducer(
+        bootstrap_servers="localhost:9092",
+        value_serializer=lambda value: json.dumps(value).encode("utf-8"),
+        acks="all",
+        linger_ms=10,
+        batch_size=64 * 1024,
+        compression_type="gzip",
+    )
+
+    try:
+        print(
+            f"🚀 Envoi de {args.count} transactions vers Kafka "
+            f"(topic: {TOPIC}, seed: {args.seed})..."
+        )
+        sent_count = send_transactions(
+            producer,
+            iter_transactions(args.count, args.seed),
+        )
+        print(f"✅ {sent_count} transactions envoyées dans Kafka.")
+        return 0
+    except KeyboardInterrupt:
+        print("\n⏹️ Interruption demandée; fermeture du producteur Kafka.")
+        return 130
+    finally:
+        producer.close(timeout=60)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

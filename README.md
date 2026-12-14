@@ -69,17 +69,41 @@ pip install -r requirements.txt
 
 ## ▶️ Exécution du Pipeline
 
-### Étape 1 : Générer le flux temps réel vers Kafka
-Ce script simule 50 transactions internationales multi-devises avec anonymisation RGPD des identifiants clients :
+### Étape 1 : Générer des transactions synthétiques vers Kafka
+Le producteur publie par défaut 50 transactions pour un test rapide. `--count` permet de choisir le volume et `--seed` fixe les données produites. Le topic `transactions` et les champs attendus par le pipeline sont conservés; `schema_version` et `source_system` sont ajoutés.
 
 * **Windows :**
   ```powershell
+  # Test rapide (50 transactions par défaut)
   .\.venv\Scripts\python.exe producer_transactions.py
+
+  # Volumes progressifs; utilisez un seed différent pour un nouveau lot distinct
+  .\.venv\Scripts\python.exe producer_transactions.py --count 1000 --seed 42
+  .\.venv\Scripts\python.exe producer_transactions.py --count 10000 --seed 42
+  .\.venv\Scripts\python.exe producer_transactions.py --count 100000 --seed 42
   ```
 * **Linux / macOS :**
   ```bash
+  # Test rapide (50 transactions par défaut)
   python producer_transactions.py
+
+  # Volumes progressifs
+  python producer_transactions.py --count 1000 --seed 42
+  python producer_transactions.py --count 10000 --seed 42
+  python producer_transactions.py --count 100000 --seed 42
   ```
+
+Le même nombre et la même graine reproduisent exactement le même lot, horodatages compris; les identifiants sont uniques dans le lot et stables lors de son rejeu. Changez la graine pour obtenir un lot distinct. L’envoi se fait sans pause artificielle, par lots bornés, et attend les accusés de livraison; le producteur est fermé même en cas d’erreur ou d’interruption avec `Ctrl+C`.
+
+#### Impact indicatif des volumes
+
+| Transactions | Temps minimum avec l’ancienne pause de 0,1 s/message | Génération + sérialisation JSON mesurée localement | Payload JSON brut mesuré |
+|---:|---:|---:|---:|
+| 1 000 | 1 min 40 s | ~0,015 s | ~0,25 Mo |
+| 10 000 | 16 min 40 s | ~0,144 s | ~2,50 Mo |
+| 100 000 | 2 h 46 min 40 s | ~0,990 s | ~25,05 Mo |
+
+Les mesures locales ci-dessus couvrent uniquement la génération et la sérialisation JSON, sans Kafka ni écriture Delta; elles varient selon la machine. Les anciennes durées sont le temps perdu dans la pause fixe et non le débit garanti du producteur actuel. L’envoi par lots supprime cette attente artificielle, mais le temps réel dépend du broker, de Docker, du disque et de la compression. Le payload mesuré est non compressé : Kafka ajoute ses métadonnées et index, les tables Delta ajoutent leur propre stockage, et la compression configurée peut réduire la taille sur disque. Mesurez le temps de bout en bout sur votre machine avec `Measure-Command { .\.venv\Scripts\python.exe producer_transactions.py --count 10000 --seed 42 }` sous PowerShell ou `time python producer_transactions.py --count 10000 --seed 42` sous Linux/macOS.
 
 ### Étape 2 : Exécuter le traitement Lakehouse (Bronze → Silver → Gold)
 Ce script interroge l'API Frankfurter, consomme le topic Kafka et génère les tables Delta Lake dans `./lakehouse/` :
@@ -101,7 +125,7 @@ Ce script interroge l'API Frankfurter, consomme le topic Kafka et génère les t
 mvp-bigdata/
 ├── docker-compose.yml          # Déploiement Apache Kafka (KRaft)
 ├── requirements.txt            # Dépendances Python (pandas, PyArrow, delta-rs, Kafka, Requests)
-├── producer_transactions.py    # Générateur de flux temps réel + hashage RGPD
+├── producer_transactions.py    # Générateur Kafka synthétique, volume et seed configurables
 ├── pipeline_medallion.py       # Pipeline Python ETL (API Frankfurter + Kafka -> Delta Lake)
 ├── README.md                   # Documentation d'installation et d'exécution
 └── lakehouse/                  # (Généré automatiquement) Tables Delta Bronze / Silver / Gold
