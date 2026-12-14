@@ -1,18 +1,42 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 from deltalake import DeltaTable
 
 from pipeline_medallion import (
+    build_argument_parser,
     create_gold_kpis,
     create_silver_transactions,
+    get_exchange_rate_rows,
     write_delta_table,
 )
 
 
 class MedallionPipelineTests(unittest.TestCase):
+    def test_approximate_rates_require_explicit_demo_flag(self):
+        parser = build_argument_parser()
+        self.assertFalse(parser.parse_args([]).demo_approximate_rates)
+        self.assertTrue(
+            parser.parse_args(["--demo-approximate-rates"]).demo_approximate_rates
+        )
+
+    def test_rate_loader_receives_fallback_only_when_demo_flag_is_set(self):
+        with patch("pipeline_medallion.load_exchange_rate_rows") as loader:
+            get_exchange_rate_rows({"USD"})
+            loader.assert_called_once_with({"USD"})
+
+            loader.reset_mock()
+            get_exchange_rate_rows({"USD"}, demo_approximate_rates=True)
+            self.assertEqual(loader.call_count, 1)
+            self.assertEqual(loader.call_args.args, ({"USD"},))
+            self.assertEqual(
+                loader.call_args.kwargs["fallback_path"].name,
+                "exchange_rates_fallback.json",
+            )
+
     def test_silver_filters_invalid_rows_and_rounds_half_up(self):
         tx_rows = [
             {

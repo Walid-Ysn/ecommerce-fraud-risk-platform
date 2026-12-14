@@ -1,5 +1,6 @@
 import contextlib
 import io
+import itertools
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,9 +9,11 @@ from ingestion.exchange_rates import FRANKFURTER_SUPPORTED_CURRENCIES
 from producer_transactions import (
     CURRENCIES,
     DEFAULT_COUNT,
+    iter_live_transactions,
     iter_transactions,
     main,
     send_transactions,
+    stream_transactions,
     wait_for_kafka,
 )
 
@@ -73,6 +76,64 @@ class ProducerTransactionsTests(unittest.TestCase):
             silver["transaction_id"].tolist(),
             [transaction["transaction_id"]],
         )
+
+    def test_live_events_keep_the_current_schema_and_unique_ids(self):
+        events = list(
+            itertools.islice(
+                iter_live_transactions(seed=17, run_id="test-run"),
+                5,
+            )
+        )
+        expected_fields = set(next(iter_transactions(count=1, seed=42)))
+
+        self.assertTrue(all(set(event) == expected_fields for event in events))
+        self.assertEqual(
+            len({event["transaction_id"] for event in events}),
+            len(events),
+        )
+        self.assertTrue(
+            all(
+                event["transaction_id"].startswith("TX-v2-live-test-run-")
+                for event in events
+            )
+        )
+        self.assertTrue(
+            all(event["event_timestamp"].endswith("Z") for event in events)
+        )
+
+    def test_continuous_sender_waits_for_delivery_at_configured_rate(self):
+        producer = Mock()
+
+        with patch("producer_transactions.time.sleep") as sleep:
+            sent_count = stream_transactions(
+                producer,
+                iter_live_transactions(seed=17, run_id="test-run"),
+                rate=10,
+                count=3,
+            )
+
+        self.assertEqual(sent_count, 3)
+        self.assertEqual(producer.send.call_count, 3)
+        self.assertEqual(producer.send.return_value.get.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_continuous_sender_rejects_non_positive_rate(self):
+        for rate in (0, float("nan"), float("inf")):
+            with self.subTest(rate=rate):
+                with self.assertRaisesRegex(ValueError, "rate must be positive"):
+                    stream_transactions(Mock(), iter_live_transactions(), rate=rate)
+
+    def test_continuous_sender_stops_without_publishing_when_requested(self):
+        producer = Mock()
+        sent_count = stream_transactions(
+            producer,
+            iter_live_transactions(seed=17, run_id="test-run"),
+            rate=10,
+            should_stop=lambda: True,
+        )
+
+        self.assertEqual(sent_count, 0)
+        producer.send.assert_not_called()
 
     def test_sends_in_bounded_batches_and_waits_for_delivery(self):
         producer = Mock()
@@ -156,6 +217,24 @@ class ProducerTransactionsTests(unittest.TestCase):
 
         producer.partitions_for.assert_called_once_with("transactions")
         send_transactions_mock.assert_called_once()
+        producer.close.assert_called_once_with(timeout=60)
+
+    def test_main_continuous_mode_flushes_and_closes(self):
+        producer = Mock()
+        producer.partitions_for.return_value = {0}
+        with patch("producer_transactions.KafkaProducer", return_value=producer):
+            with patch(
+                "producer_transactions.stream_transactions",
+                return_value=3,
+            ) as stream_mock:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        main(["--continuous", "--count", "3", "--rate", "10"]),
+                        0,
+                    )
+
+        stream_mock.assert_called_once()
+        producer.flush.assert_called_once_with(timeout=60)
         producer.close.assert_called_once_with(timeout=60)
 
 

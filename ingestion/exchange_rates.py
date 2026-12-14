@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import warnings
 
 import requests
 
@@ -16,6 +17,12 @@ DEFAULT_CACHE_PATH = (
     / "data"
     / "cache"
     / "exchange_rates_latest.json"
+)
+DEFAULT_FALLBACK_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "sample"
+    / "exchange_rates_fallback.json"
 )
 FRANKFURTER_SUPPORTED_CURRENCIES = frozenset(
     {
@@ -208,8 +215,9 @@ def load_exchange_rate_rows(
     max_cache_age=DEFAULT_MAX_CACHE_AGE,
     timeout=DEFAULT_TIMEOUT_SECONDS,
     now=None,
+    fallback_path=None,
 ):
-    """Fetch dated EUR-base rates, falling back only to a fresh valid cache."""
+    """Fetch dated EUR-base rates; approximate fallback is opt-in for demos."""
     if max_cache_age < timedelta(0):
         raise ValueError("max_cache_age must not be negative")
     if timeout <= 0:
@@ -238,12 +246,32 @@ def load_exchange_rate_rows(
                 max_cache_age,
             )
         except (OSError, ValueError, ExchangeRateError) as cache_error:
-            raise ExchangeRateError(
-                "Could not obtain valid exchange rates from Frankfurter or a "
-                f"fresh local cache. API error: {api_error}; "
-                f"cache error: {cache_error}"
-            ) from api_error
-        source = "api.frankfurter.dev-cache"
+            if fallback_path is None:
+                raise ExchangeRateError(
+                    "Could not obtain valid exchange rates from Frankfurter or a "
+                    f"fresh local cache. API error: {api_error}; "
+                    f"cache error: {cache_error}"
+                ) from api_error
+            try:
+                with Path(fallback_path).open("r", encoding="utf-8") as file:
+                    payload = _validate_payload(
+                        json.load(file),
+                        required_currencies,
+                    )
+            except (OSError, ValueError, ExchangeRateError) as fallback_error:
+                raise ExchangeRateError(
+                    "Could not obtain valid rates from Frankfurter, cache, or "
+                    f"the explicit demo fallback. Fallback error: {fallback_error}"
+                ) from api_error
+            source = "local-sample-fallback"
+            warnings.warn(
+                "Using approximate local sample exchange rates for demonstration "
+                "only; do not use these results for business decisions.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        else:
+            source = "api.frankfurter.dev-cache"
     else:
         _write_cache(cache_path, payload, current_time)
         source = "api.frankfurter.dev"

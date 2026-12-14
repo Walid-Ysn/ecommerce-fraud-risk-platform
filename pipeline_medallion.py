@@ -1,3 +1,4 @@
+import argparse
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -6,7 +7,35 @@ from deltalake import DeltaTable, write_deltalake
 from kafka import KafkaConsumer
 import pandas as pd
 
-from ingestion.exchange_rates import ExchangeRateError, load_exchange_rate_rows
+from ingestion.exchange_rates import (
+    DEFAULT_FALLBACK_PATH,
+    ExchangeRateError,
+    load_exchange_rate_rows,
+)
+
+
+def build_argument_parser():
+    parser = argparse.ArgumentParser(
+        description="Traite les transactions Kafka et écrit les tables Delta."
+    )
+    parser.add_argument(
+        "--demo-approximate-rates",
+        action="store_true",
+        help=(
+            "autorise explicitement des taux locaux approximatifs si l'API et le "
+            "cache frais sont indisponibles; démonstration uniquement"
+        ),
+    )
+    return parser
+
+
+def get_exchange_rate_rows(required_currencies, demo_approximate_rates=False):
+    if demo_approximate_rates:
+        return load_exchange_rate_rows(
+            required_currencies,
+            fallback_path=DEFAULT_FALLBACK_PATH,
+        )
+    return load_exchange_rate_rows(required_currencies)
 
 
 def create_silver_transactions(tx_rows, fx_rows):
@@ -65,7 +94,8 @@ def write_delta_table(path, dataframe):
     write_deltalake(path, dataframe, mode="overwrite")
 
 
-def main():
+def main(argv=None):
+    args = build_argument_parser().parse_args(argv)
     ingestion_ts = datetime.now(timezone.utc).isoformat()
     print("📥 [BRONZE] Lecture du flux Kafka...")
     consumer = KafkaConsumer(
@@ -92,7 +122,10 @@ def main():
         if isinstance(row.get("currency"), str) and row["currency"].strip()
     }
     print("\n📥 [BRONZE] Appel API Frankfurter...")
-    fx_rows = load_exchange_rate_rows(required_currencies)
+    fx_rows = get_exchange_rate_rows(
+        required_currencies,
+        demo_approximate_rates=args.demo_approximate_rates,
+    )
     available_currencies = {
         row["target_currency"] for row in fx_rows
     }

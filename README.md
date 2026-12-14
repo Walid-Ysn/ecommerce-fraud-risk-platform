@@ -105,6 +105,22 @@ Le producteur publie par défaut 50 transactions pour un test rapide. `--count` 
 
 Le même nombre et la même graine reproduisent exactement le même lot, horodatages compris; les identifiants sont uniques dans le lot et stables lors de son rejeu. Changez la graine pour obtenir un lot distinct. L’envoi se fait sans pause artificielle, par lots bornés, et attend les accusés de livraison; le producteur est fermé même en cas d’erreur ou d’interruption avec `Ctrl+C`.
 
+Pour un flux continu directement vers le topic Kafka existant, utilisez `--continuous`. Le débit est limité par `--rate` (transactions/seconde); `--count` peut borner une démonstration. Les messages conservent le schéma `TX-v2` consommé actuellement, ont un horodatage UTC à l’émission et des identifiants distincts par exécution. Le producteur attend chaque accusé et se ferme proprement sur `Ctrl+C` ou `SIGTERM`.
+
+* **Windows :**
+  ```powershell
+  # Démonstration bornée
+  .\.venv\Scripts\python.exe producer_transactions.py --continuous --rate 2 --count 10
+
+  # Flux continu jusqu'à Ctrl+C
+  .\.venv\Scripts\python.exe producer_transactions.py --continuous --rate 2
+  ```
+* **Linux / macOS :**
+  ```bash
+  python producer_transactions.py --continuous --rate 2 --count 10
+  python producer_transactions.py --continuous --rate 2
+  ```
+
 #### Impact indicatif des volumes
 
 | Transactions | Temps minimum avec l’ancienne pause de 0,1 s/message | Génération + sérialisation JSON mesurée localement | Payload JSON brut mesuré |
@@ -132,6 +148,14 @@ Le pipeline demande les taux Frankfurter avec EUR comme devise de base. Il conse
 
 Le cache est créé automatiquement, ignoré par Git et peut être supprimé sans affecter le code; il ne contient que des taux publics et leur date de récupération. Frankfurter renvoie le dernier jour ouvré, pas nécessairement la date de chaque transaction historique : la conversion du MVP utilise donc un taux récent et ne constitue pas un recalcul historique exact.
 
+Par défaut, si l’API et le cache frais sont indisponibles, le pipeline s’arrête. Pour une démonstration explicitement hors réseau seulement, vous pouvez autoriser le fichier de taux approximatifs fourni :
+
+```powershell
+.\.venv\Scripts\python.exe pipeline_medallion.py --demo-approximate-rates
+```
+
+Le même argument fonctionne sous Linux/macOS (`python pipeline_medallion.py --demo-approximate-rates`). La provenance `local-sample-fallback` et un avertissement identifient ces lignes; ne vous servez pas des résultats pour une décision métier. Cette option ne remplace jamais l’API ni un cache valide et n’est pas activée par défaut.
+
 Frankfurter ne fournit pas le taux MAD. Pour éviter des conversions manquantes, le générateur synthétique utilise maintenant uniquement des devises proposées par cette API. Ce changement est identifié par le préfixe `TX-v2-` afin que le même seed ne réutilise pas les identifiants des anciens payloads. Les anciens messages Kafka en MAD ne sont pas supprimés; s’ils sont relus, le contrôle de couverture des taux les signalera et arrêtera le pipeline. Ils doivent être traités explicitement avant un retraitement complet.
 
 ### Charger l’historique batch (interface d’ingestion)
@@ -152,7 +176,18 @@ Le dépôt fournit un petit CSV **entièrement synthétique** dans `data/sample/
 
 Le CSV doit inclure `transaction_id`, `customer_id_hash`, `amount`, `currency`, `country`, `event_timestamp` (ISO 8601 avec fuseau UTC) et `is_fraud_simulated` (0 ou 1). `schema_version` et `source_system` sont facultatifs; le lecteur fournit des valeurs par défaut s’ils sont absents. Les colonnes supplémentaires sont conservées. Pour le rejouer, relancez la même commande : le lecteur renvoie les mêmes événements dans le même ordre.
 
+Un historique synthétique reproductible de 60 000 transactions peut être généré sans l’ajouter au dépôt :
+
+* **Windows :** `.\.venv\Scripts\python.exe -m ingestion.generate_history --rows 60000 --days 90 --seed 7`
+* **Linux / macOS :** `python -m ingestion.generate_history --rows 60000 --days 90 --seed 7`
+
+Le fichier est écrit dans `data/history/transactions_history_v1.csv` (ignoré par Git). Réutiliser les mêmes paramètres produit le même CSV; `--output` permet d’indiquer un autre chemin. Le générateur utilise le contrat actuel (`TX-v2` pour le flux et `HIST-v1` pour le batch) et n’ajoute pas encore `payment_method` ni `merchant_category`; ces champs nécessitent un accord sur l’évolution du schéma avec Hiba.
+
+`with_ingestion_metadata` ajoute `ingestion_ts` à une copie de chaque événement pour le futur chargement Bronze. Cette métadonnée ne signifie pas que le lecteur persiste déjà le CSV dans Delta.
+
 **Limite d’intégration actuelle :** ce lecteur valide et charge les événements en mémoire; il n’écrit pas de Delta. Le pipeline MVP actuel lit Kafka et écrit `lakehouse/bronze/transactions` en mode overwrite. Il ne consomme donc pas encore le CSV historique. Hiba devra intégrer explicitement ces événements au chemin batch/à la Bronze, puis réconcilier batch et stream sans écraser les données. Le lecteur et son contrat n’annoncent pas cette intégration comme déjà opérationnelle.
+
+Le Kafka Connect `FileStreamSource` proposé dans l’archive n’est pas inclus dans le Compose supporté : c’est un connecteur de démonstration et ses offsets/rejeux après recréation ne sont pas validés de bout en bout ici. Avant adoption, il faut vérifier le contenu réellement publié, persister les offsets et dédupliquer par `transaction_id`.
 
 ### Vérifier les contrats et l’ingestion
 Pour vérifier les transformations et les contrats sans écrire dans le Lakehouse, exécutez les tests :
@@ -181,17 +216,21 @@ mvp-bigdata/
 ├── producer_transactions.py    # Générateur Kafka synthétique, volume et seed configurables
 ├── ingestion/
 │   ├── exchange_rates.py       # Taux Frankfurter avec cache local borné
+│   ├── generate_history.py     # Génération reproductible du CSV batch
 │   └── load_history.py         # Validation et chargement du CSV historique en mémoire
 ├── pipeline_medallion.py       # Pipeline Python ETL (API Frankfurter + Kafka -> Delta Lake)
 ├── README.md                   # Documentation d'installation et d'exécution
 ├── tests/
 │   ├── test_exchange_rates.py
+│   ├── test_generate_history.py
 │   ├── test_ingestion_contract.py
 │   ├── test_load_history.py
 │   ├── test_pipeline_medallion.py
 │   └── test_producer_transactions.py
 ├── data/sample/
-│   └── transactions_history.csv # Exemple synthétique de données batch
+│   ├── transactions_history.csv # Exemple synthétique de données batch
+│   └── exchange_rates_fallback.json # Taux approximatifs opt-in pour démo hors réseau
+├── data/history/                # CSV générés, ignorés par Git
 ├── data/cache/                 # Cache local des taux, ignoré par Git
 └── lakehouse/                  # (Généré automatiquement) Tables Delta Bronze / Silver / Gold
 ```
