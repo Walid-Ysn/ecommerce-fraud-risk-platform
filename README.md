@@ -36,10 +36,20 @@ Dans le dossier racine du projet, lancez le conteneur Kafka (mode KRaft sans Zoo
 docker compose up -d
 ```
 
-Vérifiez que le conteneur `mvp-kafka` est bien actif :
+Le conteneur possède un healthcheck qui vérifie que le broker répond aux commandes Kafka. Vérifiez son état (il peut apparaître `starting` quelques secondes au premier démarrage) :
 ```bash
-docker ps
+docker compose ps
 ```
+Le producteur attend jusqu’à 60 secondes la disponibilité des métadonnées du topic `transactions` avant le premier envoi. Si Kafka ne devient pas prêt, il s’arrête avec des commandes de diagnostic au lieu de commencer à publier.
+
+Pour consulter les logs et l’état du broker :
+```bash
+docker compose logs --tail=100 kafka
+docker inspect --format='{{json .State.Health}}' mvp-kafka
+```
+Ces commandes de contrôle sont identiques sous PowerShell, Linux et macOS. Pour suivre les logs en direct, utilisez `docker compose logs -f kafka` et interrompez avec `Ctrl+C`.
+
+Si le service est `unhealthy` ou ne démarre pas, consultez d’abord les logs; ne relancez pas le producteur tant que le broker n’est pas opérationnel.
 
 ### 2. Créer et configurer l'environnement virtuel (`venv`)
 
@@ -117,6 +127,49 @@ Ce script interroge l'API Frankfurter, consomme le topic Kafka et génère les t
   python pipeline_medallion.py
   ```
 
+#### Taux de change : cache et limites
+Le pipeline demande les taux Frankfurter avec EUR comme devise de base. Il conserve la date du taux et sa devise de base dans Bronze. Si l’API est indisponible ou renvoie une réponse invalide/incomplète, le client utilise `data/cache/exchange_rates_latest.json` seulement si ce cache est valide et âgé de 7 jours calendaires au maximum. La provenance indique alors `api.frankfurter.dev-cache`. Sans taux frais pour chaque devise présente dans les transactions, le pipeline s’arrête avec une erreur explicite plutôt que de perdre silencieusement des lignes à la jointure.
+
+Le cache est créé automatiquement, ignoré par Git et peut être supprimé sans affecter le code; il ne contient que des taux publics et leur date de récupération. Frankfurter renvoie le dernier jour ouvré, pas nécessairement la date de chaque transaction historique : la conversion du MVP utilise donc un taux récent et ne constitue pas un recalcul historique exact.
+
+Frankfurter ne fournit pas le taux MAD. Pour éviter des conversions manquantes, le générateur synthétique utilise maintenant uniquement des devises proposées par cette API. Ce changement est identifié par le préfixe `TX-v2-` afin que le même seed ne réutilise pas les identifiants des anciens payloads. Les anciens messages Kafka en MAD ne sont pas supprimés; s’ils sont relus, le contrôle de couverture des taux les signalera et arrêtera le pipeline. Ils doivent être traités explicitement avant un retraitement complet.
+
+### Charger l’historique batch (interface d’ingestion)
+Le dépôt fournit un petit CSV **entièrement synthétique** dans `data/sample/transactions_history.csv`. Il ne contient pas de données personnelles réelles et sert à vérifier le contrat batch. Le lecteur valide les en-têtes, types, timestamps UTC et unicité de `transaction_id`, puis retourne des événements Python compatibles avec les champs utilisés par Silver.
+
+* **Windows :**
+  ```powershell
+  .\.venv\Scripts\python.exe ingestion\load_history.py
+  # Pour un autre fichier conforme au même schéma
+  .\.venv\Scripts\python.exe ingestion\load_history.py chemin\vers\historique.csv
+  ```
+* **Linux / macOS :**
+  ```bash
+  python ingestion/load_history.py
+  # Pour un autre fichier conforme au même schéma
+  python ingestion/load_history.py chemin/vers/historique.csv
+  ```
+
+Le CSV doit inclure `transaction_id`, `customer_id_hash`, `amount`, `currency`, `country`, `event_timestamp` (ISO 8601 avec fuseau UTC) et `is_fraud_simulated` (0 ou 1). `schema_version` et `source_system` sont facultatifs; le lecteur fournit des valeurs par défaut s’ils sont absents. Les colonnes supplémentaires sont conservées. Pour le rejouer, relancez la même commande : le lecteur renvoie les mêmes événements dans le même ordre.
+
+**Limite d’intégration actuelle :** ce lecteur valide et charge les événements en mémoire; il n’écrit pas de Delta. Le pipeline MVP actuel lit Kafka et écrit `lakehouse/bronze/transactions` en mode overwrite. Il ne consomme donc pas encore le CSV historique. Hiba devra intégrer explicitement ces événements au chemin batch/à la Bronze, puis réconcilier batch et stream sans écraser les données. Le lecteur et son contrat n’annoncent pas cette intégration comme déjà opérationnelle.
+
+### Vérifier les contrats et l’ingestion
+Pour vérifier les transformations et les contrats sans écrire dans le Lakehouse, exécutez les tests :
+
+* **Windows :**
+  ```powershell
+  .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+  ```
+* **Linux / macOS :**
+  ```bash
+  python -m unittest discover -s tests -v
+  ```
+
+Le test d’intégration vérifie que les événements synthétiques du producteur et ceux du CSV partagent les champs requis par Silver, et qu’ils peuvent traverser la même transformation avec des taux couvrants. Pour un essai Kafka réel, démarrez le broker, vérifiez `docker compose ps`, puis lancez le producteur avec un seed distinct pour créer un nouveau lot. Le producteur attend le broker et confirme la livraison; les tests unitaires couvrent également le timeout et les erreurs réseau simulées.
+
+Ce scénario valide les interfaces, pas une réconciliation Lambda opérationnelle : le pipeline courant lit Kafka seulement, tandis que le CSV est chargé en mémoire. Le script `pipeline_medallion.py` remplace ses tables Bronze/Silver/Gold en mode `overwrite`; vérifiez l’état des données Kafka et Lakehouse avant de le lancer. Ne lancez pas ce script pour un simple test des contrats.
+
 ---
 
 ## 📂 Structure du Dépôt
@@ -126,8 +179,20 @@ mvp-bigdata/
 ├── docker-compose.yml          # Déploiement Apache Kafka (KRaft)
 ├── requirements.txt            # Dépendances Python (pandas, PyArrow, delta-rs, Kafka, Requests)
 ├── producer_transactions.py    # Générateur Kafka synthétique, volume et seed configurables
+├── ingestion/
+│   ├── exchange_rates.py       # Taux Frankfurter avec cache local borné
+│   └── load_history.py         # Validation et chargement du CSV historique en mémoire
 ├── pipeline_medallion.py       # Pipeline Python ETL (API Frankfurter + Kafka -> Delta Lake)
 ├── README.md                   # Documentation d'installation et d'exécution
+├── tests/
+│   ├── test_exchange_rates.py
+│   ├── test_ingestion_contract.py
+│   ├── test_load_history.py
+│   ├── test_pipeline_medallion.py
+│   └── test_producer_transactions.py
+├── data/sample/
+│   └── transactions_history.csv # Exemple synthétique de données batch
+├── data/cache/                 # Cache local des taux, ignoré par Git
 └── lakehouse/                  # (Généré automatiquement) Tables Delta Bronze / Silver / Gold
 ```
 

@@ -4,18 +4,60 @@ import hashlib
 import itertools
 import json
 import random
+import time
 
 from kafka import KafkaProducer
+from kafka.errors import KafkaError
 
 
 TOPIC = "transactions"
+BOOTSTRAP_SERVERS = "localhost:9092"
 DEFAULT_COUNT = 50
 DEFAULT_SEED = 42
 DEFAULT_BATCH_SIZE = 1000
+KAFKA_READY_TIMEOUT_SECONDS = 60
+KAFKA_RETRY_INTERVAL_SECONDS = 2
+KAFKA_METADATA_TIMEOUT_MS = 5000
 BASE_EVENT_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
-CURRENCIES = ["USD", "GBP", "MAD", "JPY", "CHF", "CAD"]
-COUNTRIES = ["US", "UK", "MA", "JP", "CH", "CA"]
+CURRENCIES = ["USD", "GBP", "JPY", "CHF", "CAD"]
+COUNTRIES = ["US", "UK", "JP", "CH", "CA"]
+
+
+def wait_for_kafka(
+    producer,
+    timeout=KAFKA_READY_TIMEOUT_SECONDS,
+    retry_interval=KAFKA_RETRY_INTERVAL_SECONDS,
+):
+    if timeout < 0:
+        raise ValueError("timeout must not be negative")
+    if retry_interval <= 0:
+        raise ValueError("retry_interval must be positive")
+
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while True:
+        try:
+            partitions = producer.partitions_for(TOPIC)
+            if partitions:
+                return
+            last_error = RuntimeError(
+                f"Kafka returned no partition metadata for topic '{TOPIC}'."
+            )
+        except KafkaError as error:
+            last_error = error
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(
+                f"Kafka at {BOOTSTRAP_SERVERS} did not become ready "
+                f"within {timeout} seconds for topic '{TOPIC}'. "
+                "Start/check it with 'docker compose up -d' and "
+                "'docker compose logs --tail=100 kafka'. "
+                f"Last error: {last_error}"
+            ) from last_error
+
+        time.sleep(min(retry_interval, remaining))
 
 
 def positive_int(value):
@@ -39,7 +81,7 @@ def iter_transactions(count=DEFAULT_COUNT, seed=DEFAULT_SEED):
         ).isoformat(timespec="seconds").replace("+00:00", "Z")
 
         yield {
-            "transaction_id": f"TX-{seed}-{index:09d}",
+            "transaction_id": f"TX-v2-{seed}-{index:09d}",
             "customer_id_hash": customer_hash,
             "amount": round(rng.uniform(15.0, 2500.0), 2),
             "currency": CURRENCIES[currency_index],
@@ -70,7 +112,7 @@ def send_transactions(producer, transactions, batch_size=DEFAULT_BATCH_SIZE):
             future.get(timeout=60)
 
         sent_count += len(batch)
-        print(f"Envoyées : {sent_count} transactions")
+        print(f"Envoyees : {sent_count} transactions")
 
 
 def build_argument_parser():
@@ -95,27 +137,33 @@ def build_argument_parser():
 def main(argv=None):
     args = build_argument_parser().parse_args(argv)
     producer = KafkaProducer(
-        bootstrap_servers="localhost:9092",
+        bootstrap_servers=BOOTSTRAP_SERVERS,
         value_serializer=lambda value: json.dumps(value).encode("utf-8"),
         acks="all",
         linger_ms=10,
         batch_size=64 * 1024,
         compression_type="gzip",
+        max_block_ms=KAFKA_METADATA_TIMEOUT_MS,
     )
 
     try:
         print(
-            f"🚀 Envoi de {args.count} transactions vers Kafka "
+            f"Attente de Kafka sur {BOOTSTRAP_SERVERS} "
+            f"(délai maximal : {KAFKA_READY_TIMEOUT_SECONDS} s)..."
+        )
+        wait_for_kafka(producer)
+        print(
+            f"Envoi de {args.count} transactions vers Kafka "
             f"(topic: {TOPIC}, seed: {args.seed})..."
         )
         sent_count = send_transactions(
             producer,
             iter_transactions(args.count, args.seed),
         )
-        print(f"✅ {sent_count} transactions envoyées dans Kafka.")
+        print(f"{sent_count} transactions envoyees dans Kafka.")
         return 0
     except KeyboardInterrupt:
-        print("\n⏹️ Interruption demandée; fermeture du producteur Kafka.")
+        print("\nInterruption demandee; fermeture du producteur Kafka.")
         return 130
     finally:
         producer.close(timeout=60)

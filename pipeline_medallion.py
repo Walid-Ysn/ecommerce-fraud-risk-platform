@@ -5,7 +5,8 @@ import json
 from deltalake import DeltaTable, write_deltalake
 from kafka import KafkaConsumer
 import pandas as pd
-import requests
+
+from ingestion.exchange_rates import ExchangeRateError, load_exchange_rate_rows
 
 
 def create_silver_transactions(tx_rows, fx_rows):
@@ -65,39 +66,7 @@ def write_delta_table(path, dataframe):
 
 
 def main():
-    print("\n📥 [BRONZE] Appel API Frankfurter...")
-    response = requests.get(
-        "https://api.frankfurter.dev/v1/latest", timeout=15
-    )
-    response.raise_for_status()
-    fx_json = response.json()
-
     ingestion_ts = datetime.now(timezone.utc).isoformat()
-    fx_rows = [
-        {
-            "rate_date": fx_json["date"],
-            "base_currency": fx_json["base"],
-            "target_currency": currency,
-            "exchange_rate": float(rate),
-            "ingestion_ts": ingestion_ts,
-            "source": "api.frankfurter.dev",
-        }
-        for currency, rate in fx_json["rates"].items()
-    ]
-    fx_rows.append(
-        {
-            "rate_date": fx_json["date"],
-            "base_currency": "EUR",
-            "target_currency": "EUR",
-            "exchange_rate": 1.0,
-            "ingestion_ts": ingestion_ts,
-            "source": "api.frankfurter.dev",
-        }
-    )
-
-    fx_bronze_path = "./lakehouse/bronze/exchange_rates"
-    write_delta_table(fx_bronze_path, pd.DataFrame(fx_rows))
-
     print("📥 [BRONZE] Lecture du flux Kafka...")
     consumer = KafkaConsumer(
         "transactions",
@@ -116,6 +85,30 @@ def main():
             "Aucune transaction trouvée dans Kafka. "
             "Lancez d'abord producer_transactions.py."
         )
+
+    required_currencies = {
+        row["currency"]
+        for row in tx_rows
+        if isinstance(row.get("currency"), str) and row["currency"].strip()
+    }
+    print("\n📥 [BRONZE] Appel API Frankfurter...")
+    fx_rows = load_exchange_rate_rows(required_currencies)
+    available_currencies = {
+        row["target_currency"] for row in fx_rows
+    }
+    unpriced_currencies = {
+        row["currency"]
+        for row in tx_rows
+        if isinstance(row.get("currency"), str)
+    } - available_currencies
+    if unpriced_currencies:
+        raise ExchangeRateError(
+            "Transactions cannot be converted because rates are missing for: "
+            f"{', '.join(sorted(unpriced_currencies))}."
+        )
+
+    fx_bronze_path = "./lakehouse/bronze/exchange_rates"
+    write_delta_table(fx_bronze_path, pd.DataFrame(fx_rows))
 
     tx_bronze = pd.DataFrame(tx_rows).assign(ingestion_ts=ingestion_ts)
     tx_bronze_path = "./lakehouse/bronze/transactions"

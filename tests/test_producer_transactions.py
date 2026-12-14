@@ -4,11 +4,14 @@ import unittest
 from unittest.mock import Mock, patch
 
 from pipeline_medallion import create_silver_transactions
+from ingestion.exchange_rates import FRANKFURTER_SUPPORTED_CURRENCIES
 from producer_transactions import (
+    CURRENCIES,
     DEFAULT_COUNT,
     iter_transactions,
     main,
     send_transactions,
+    wait_for_kafka,
 )
 
 
@@ -20,6 +23,7 @@ class ProducerTransactionsTests(unittest.TestCase):
         self.assertEqual(DEFAULT_COUNT, 50)
         self.assertEqual(first, second)
         self.assertEqual(len(first), DEFAULT_COUNT)
+        self.assertTrue(first[0]["transaction_id"].startswith("TX-v2-"))
         self.assertNotEqual(
             first[0]["transaction_id"],
             next(iter_transactions(count=1, seed=456))["transaction_id"],
@@ -49,6 +53,9 @@ class ProducerTransactionsTests(unittest.TestCase):
             self.assertEqual(len(ids), count)
             self.assertTrue(expected_fields.issubset(first_transaction))
             self.assertTrue(first_transaction["event_timestamp"].endswith("Z"))
+
+    def test_generated_currencies_are_supported_by_frankfurter(self):
+        self.assertTrue(set(CURRENCIES).issubset(FRANKFURTER_SUPPORTED_CURRENCIES))
 
     def test_generated_transaction_is_compatible_with_pipeline(self):
         transaction = next(iter_transactions(count=1, seed=42))
@@ -109,6 +116,46 @@ class ProducerTransactionsTests(unittest.TestCase):
                     result = main(["--count", "1"])
 
         self.assertEqual(result, 130)
+        producer.close.assert_called_once_with(timeout=60)
+
+    def test_wait_for_kafka_returns_when_topic_metadata_is_available(self):
+        producer = Mock()
+        producer.partitions_for.return_value = {0}
+
+        self.assertIsNone(wait_for_kafka(producer, timeout=1))
+        producer.partitions_for.assert_called_once_with("transactions")
+
+    def test_wait_for_kafka_retries_until_metadata_is_available(self):
+        producer = Mock()
+        producer.partitions_for.side_effect = [None, {0}]
+
+        with patch("producer_transactions.time.sleep") as sleep:
+            wait_for_kafka(producer, timeout=5, retry_interval=1)
+
+        self.assertEqual(producer.partitions_for.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_wait_for_kafka_fails_with_diagnostics_after_timeout(self):
+        producer = Mock()
+        producer.partitions_for.return_value = None
+
+        with self.assertRaisesRegex(
+            RuntimeError, "docker compose logs --tail=100 kafka"
+        ):
+            wait_for_kafka(producer, timeout=0)
+
+    def test_main_waits_for_kafka_before_publishing(self):
+        producer = Mock()
+        producer.partitions_for.return_value = {0}
+        with patch("producer_transactions.KafkaProducer", return_value=producer):
+            with patch(
+                "producer_transactions.send_transactions", return_value=1
+            ) as send_transactions_mock:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["--count", "1"]), 0)
+
+        producer.partitions_for.assert_called_once_with("transactions")
+        send_transactions_mock.assert_called_once()
         producer.close.assert_called_once_with(timeout=60)
 
 
