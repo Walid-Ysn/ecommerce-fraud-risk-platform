@@ -4,15 +4,18 @@ Le lot candidat est validé AVANT d'être écrit : s'il échoue, Silver n'est pa
 Le lot brut est aussi évalué, pour montrer dans le rapport ce que le nettoyage corrige.
 """
 import json
+import logging
 import os
 
 os.environ.setdefault("GX_ANALYTICS_ENABLED", "false")   # aucune télémétrie
-os.environ.setdefault("TQDM_DISABLE", "1")                # pas de barres de progression
 import great_expectations as gx                           # noqa: E402
 import great_expectations.expectations as gxe             # noqa: E402
+from great_expectations.data_context.types.base import ProgressBarsConfig  # noqa: E402
 import pandas as pd                                       # noqa: E402
 
 from common import config, lake, schema                   # noqa: E402
+
+logging.getLogger("great_expectations").setLevel(logging.WARNING)
 
 
 def expectations() -> list:
@@ -33,6 +36,7 @@ def expectations() -> list:
 
 def validate(frame: pd.DataFrame, stage: str) -> dict:
     context = gx.get_context(mode="ephemeral")
+    context.variables.progress_bars = ProgressBarsConfig(globally=False)
     batch = (context.data_sources.add_pandas("pandas")
              .add_dataframe_asset(stage)
              .add_batch_definition_whole_dataframe("all")
