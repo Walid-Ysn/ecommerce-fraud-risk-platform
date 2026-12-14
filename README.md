@@ -18,6 +18,18 @@ Ce prototype (MVP) valide la faisabilité technique d'une chaîne décisionnelle
 
 ---
 
+## 📥 Ingestion (membre 1)
+
+Kafka Connect, flux continu, historique batch, schéma des événements et passage de
+relais sont décrits dans [docs/INGESTION_M1.md](docs/INGESTION_M1.md).
+
+```bash
+docker compose --profile flux up -d --build   # Kafka, Connect et flux continu
+python -m ingestion.generate_history          # historique de 60 000 transactions
+```
+
+---
+
 ## 📋 Prérequis
 
 Avant de lancer le projet, assurez-vous d'avoir installé :
@@ -45,7 +57,7 @@ Le producteur attend jusqu’à 60 secondes la disponibilité des métadonnées 
 Pour consulter les logs et l’état du broker :
 ```bash
 docker compose logs --tail=100 kafka
-docker inspect --format='{{json .State.Health}}' mvp-kafka
+docker compose ps kafka
 ```
 Ces commandes de contrôle sont identiques sous PowerShell, Linux et macOS. Pour suivre les logs en direct, utilisez `docker compose logs -f kafka` et interrompez avec `Ctrl+C`.
 
@@ -128,11 +140,11 @@ Ce script interroge l'API Frankfurter, consomme le topic Kafka et génère les t
   ```
 
 #### Taux de change : cache et limites
-Le pipeline demande les taux Frankfurter avec EUR comme devise de base. Il conserve la date du taux et sa devise de base dans Bronze. Si l’API est indisponible ou renvoie une réponse invalide/incomplète, le client utilise `data/cache/exchange_rates_latest.json` seulement si ce cache est valide et âgé de 7 jours calendaires au maximum. La provenance indique alors `api.frankfurter.dev-cache`. Sans taux frais pour chaque devise présente dans les transactions, le pipeline s’arrête avec une erreur explicite plutôt que de perdre silencieusement des lignes à la jointure.
+Le pipeline demande les taux Frankfurter avec EUR comme devise de base. Il conserve la date du taux et sa devise de base dans Bronze. Si l’API est indisponible ou renvoie une réponse invalide/incomplète, le client utilise `data/cache/exchange_rates_latest.json` seulement si ce cache est valide et âgé de 7 jours calendaires au maximum. La provenance indique alors `api.frankfurter.dev-cache`. Sans cache valide, le pipeline utilise en dernier recours les taux approximatifs versionnés dans `data/sample/exchange_rates_fallback.json` (provenance `local-sample-fallback`, avertissement affiché). Si une devise manque partout, il s’arrête avec une erreur explicite plutôt que de perdre silencieusement des lignes à la jointure.
 
 Le cache est créé automatiquement, ignoré par Git et peut être supprimé sans affecter le code; il ne contient que des taux publics et leur date de récupération. Frankfurter renvoie le dernier jour ouvré, pas nécessairement la date de chaque transaction historique : la conversion du MVP utilise donc un taux récent et ne constitue pas un recalcul historique exact.
 
-Frankfurter ne fournit pas le taux MAD. Pour éviter des conversions manquantes, le générateur synthétique utilise maintenant uniquement des devises proposées par cette API. Ce changement est identifié par le préfixe `TX-v2-` afin que le même seed ne réutilise pas les identifiants des anciens payloads. Les anciens messages Kafka en MAD ne sont pas supprimés; s’ils sont relus, le contrôle de couverture des taux les signalera et arrêtera le pipeline. Ils doivent être traités explicitement avant un retraitement complet.
+Frankfurter ne fournit pas le taux MAD. Pour éviter des conversions manquantes, le générateur synthétique utilise maintenant uniquement des devises proposées par cette API. Ce changement est identifié par le préfixe `TX-v3-` afin que le même seed ne réutilise pas les identifiants des anciens payloads. Les anciens messages Kafka en MAD ne sont pas supprimés; s’ils sont relus, le contrôle de couverture des taux les signalera et arrêtera le pipeline. Ils doivent être traités explicitement avant un retraitement complet.
 
 ### Charger l’historique batch (interface d’ingestion)
 Le dépôt fournit un petit CSV **entièrement synthétique** dans `data/sample/transactions_history.csv`. Il ne contient pas de données personnelles réelles et sert à vérifier le contrat batch. Le lecteur valide les en-têtes, types, timestamps UTC et unicité de `transaction_id`, puis retourne des événements Python compatibles avec les champs utilisés par Silver.
@@ -151,6 +163,8 @@ Le dépôt fournit un petit CSV **entièrement synthétique** dans `data/sample/
   ```
 
 Le CSV doit inclure `transaction_id`, `customer_id_hash`, `amount`, `currency`, `country`, `event_timestamp` (ISO 8601 avec fuseau UTC) et `is_fraud_simulated` (0 ou 1). `schema_version` et `source_system` sont facultatifs; le lecteur fournit des valeurs par défaut s’ils sont absents. Les colonnes supplémentaires sont conservées. Pour le rejouer, relancez la même commande : le lecteur renvoie les mêmes événements dans le même ordre.
+
+Un historique plus grand se génère avec `python -m ingestion.generate_history` (voir [docs/INGESTION_M1.md](docs/INGESTION_M1.md)).
 
 **Limite d’intégration actuelle :** ce lecteur valide et charge les événements en mémoire; il n’écrit pas de Delta. Le pipeline MVP actuel lit Kafka et écrit `lakehouse/bronze/transactions` en mode overwrite. Il ne consomme donc pas encore le CSV historique. Hiba devra intégrer explicitement ces événements au chemin batch/à la Bronze, puis réconcilier batch et stream sans écraser les données. Le lecteur et son contrat n’annoncent pas cette intégration comme déjà opérationnelle.
 

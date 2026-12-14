@@ -8,3 +8,7 @@ lakehouse/
 data/cache/
 .venv/
 cdc*.md
+data/history/
+data/inbox/*
+!data/inbox/.gitkeep
+logs/

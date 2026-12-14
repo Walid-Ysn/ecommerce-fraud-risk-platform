@@ -1,6 +1,6 @@
 import argparse
 import csv
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import math
 from pathlib import Path
 
@@ -160,6 +160,16 @@ def load_history_csv(csv_path):
     if not transactions:
         raise HistoryCsvError("CSV contains no transaction rows.")
     return transactions
+
+
+def with_ingestion_metadata(transactions, ingestion_timestamp=None):
+    """Copie les événements en ajoutant `ingestion_ts`, sans modifier la source.
+
+    À utiliser par le chargement Bronze : le contenu d'origine reste intact.
+    """
+    ingestion_timestamp = ingestion_timestamp or datetime.now(timezone.utc).isoformat()
+    return [{**transaction, "ingestion_ts": ingestion_timestamp}
+            for transaction in transactions]
 
 
 def build_argument_parser():

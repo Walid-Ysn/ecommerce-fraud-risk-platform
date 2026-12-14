@@ -6,7 +6,11 @@ from deltalake import DeltaTable, write_deltalake
 from kafka import KafkaConsumer
 import pandas as pd
 
-from ingestion.exchange_rates import ExchangeRateError, load_exchange_rate_rows
+from ingestion.exchange_rates import (
+    DEFAULT_FALLBACK_PATH,
+    ExchangeRateError,
+    load_exchange_rate_rows,
+)
 
 
 def create_silver_transactions(tx_rows, fx_rows):
@@ -62,7 +66,7 @@ def create_gold_kpis(silver_transactions):
 
 
 def write_delta_table(path, dataframe):
-    write_deltalake(path, dataframe, mode="overwrite")
+    write_deltalake(path, dataframe, mode="overwrite", schema_mode="overwrite")
 
 
 def main():
@@ -92,7 +96,9 @@ def main():
         if isinstance(row.get("currency"), str) and row["currency"].strip()
     }
     print("\n📥 [BRONZE] Appel API Frankfurter...")
-    fx_rows = load_exchange_rate_rows(required_currencies)
+    fx_rows = load_exchange_rate_rows(
+        required_currencies, fallback_path=DEFAULT_FALLBACK_PATH
+    )
     available_currencies = {
         row["target_currency"] for row in fx_rows
     }

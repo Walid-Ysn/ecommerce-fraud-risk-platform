@@ -17,6 +17,12 @@ DEFAULT_CACHE_PATH = (
     / "cache"
     / "exchange_rates_latest.json"
 )
+DEFAULT_FALLBACK_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "sample"
+    / "exchange_rates_fallback.json"
+)
 FRANKFURTER_SUPPORTED_CURRENCIES = frozenset(
     {
         "AUD",
@@ -208,8 +214,13 @@ def load_exchange_rate_rows(
     max_cache_age=DEFAULT_MAX_CACHE_AGE,
     timeout=DEFAULT_TIMEOUT_SECONDS,
     now=None,
+    fallback_path=None,
 ):
-    """Fetch dated EUR-base rates, falling back only to a fresh valid cache."""
+    """Fetch dated EUR-base rates.
+
+    Order: API, then a fresh valid cache, then (only if ``fallback_path`` is
+    given) the versioned local sample rates, clearly tagged in ``source``.
+    """
     if max_cache_age < timedelta(0):
         raise ValueError("max_cache_age must not be negative")
     if timeout <= 0:
@@ -238,12 +249,22 @@ def load_exchange_rate_rows(
                 max_cache_age,
             )
         except (OSError, ValueError, ExchangeRateError) as cache_error:
-            raise ExchangeRateError(
-                "Could not obtain valid exchange rates from Frankfurter or a "
-                f"fresh local cache. API error: {api_error}; "
-                f"cache error: {cache_error}"
-            ) from api_error
-        source = "api.frankfurter.dev-cache"
+            if fallback_path is None:
+                raise ExchangeRateError(
+                    "Could not obtain valid exchange rates from Frankfurter or a "
+                    f"fresh local cache. API error: {api_error}; "
+                    f"cache error: {cache_error}"
+                ) from api_error
+            with Path(fallback_path).open("r", encoding="utf-8") as fallback_file:
+                payload = _validate_payload(
+                    json.load(fallback_file), required_currencies)
+            source = "local-sample-fallback"
+            print(
+                "ATTENTION : API et cache indisponibles; taux locaux "
+                f"approximatifs utilises (dates du {payload['date']})."
+            )
+        else:
+            source = "api.frankfurter.dev-cache"
     else:
         _write_cache(cache_path, payload, current_time)
         source = "api.frankfurter.dev"
