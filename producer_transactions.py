@@ -2,10 +2,12 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import itertools
 import json
+import math
 from pathlib import Path
 import random
 import signal
 import time
+import uuid
 
 from kafka import KafkaProducer
 from kafka.errors import KafkaError
@@ -84,7 +86,12 @@ def iter_transactions(count=DEFAULT_COUNT, seed=DEFAULT_SEED):
         )
 
 
-def iter_live_transactions(seed, invalid_rate=0.0, duplicate_rate=0.0, run_id=None):
+def iter_live_transactions(
+    seed=DEFAULT_SEED,
+    invalid_rate=0.0,
+    duplicate_rate=0.0,
+    run_id=None,
+):
     """Flux sans fin, horodaté à l'instant présent.
 
     invalid_rate et duplicate_rate injectent volontairement des montants négatifs
@@ -92,7 +99,7 @@ def iter_live_transactions(seed, invalid_rate=0.0, duplicate_rate=0.0, run_id=No
     """
     factory = TransactionFactory(seed)
     anomaly_rng = random.Random(seed + 1)
-    run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    run_id = run_id or uuid.uuid4().hex
     previous = None
     for index in itertools.count(1):
         roll = anomaly_rng.random()
@@ -108,21 +115,53 @@ def iter_live_transactions(seed, invalid_rate=0.0, duplicate_rate=0.0, run_id=No
         yield event
 
 
-def stream_transactions(emit, transactions, rate=DEFAULT_RATE, count=None,
-                        should_stop=lambda: False):
-    """Émet une transaction à la fois, à environ `rate` par seconde."""
+def stream_transactions(
+    emit,
+    transactions,
+    rate=DEFAULT_RATE,
+    count=None,
+    should_stop=lambda: False,
+    allow_unthrottled=False,
+):
+    """Emit one transaction at a time and wait for Kafka delivery when available."""
+    if (
+        not math.isfinite(rate)
+        or rate < 0
+        or (rate == 0 and not allow_unthrottled)
+    ):
+        raise ValueError("rate must be positive")
+    if count is not None and count < 1:
+        raise ValueError("count must be a positive integer")
+
     sent_count = 0
-    pause_rng = random.Random()
+    interval = 1.0 / rate if rate else None
+    next_send_at = time.monotonic()
     try:
         for transaction in transactions:
-            if should_stop() or (count and sent_count >= count):
+            if should_stop() or (count is not None and sent_count >= count):
                 break
-            emit(transaction)
+            if hasattr(emit, "send"):
+                future = emit.send(
+                    TOPIC,
+                    key=transaction["customer_id_hash"],
+                    value=transaction,
+                )
+            else:
+                future = emit(transaction)
+            if hasattr(future, "get"):
+                future.get(timeout=60)
             sent_count += 1
             if sent_count % 100 == 0:
                 print(f"Envoyees : {sent_count} transactions")
-            if rate > 0:
-                time.sleep(pause_rng.expovariate(rate))
+            if count is not None and sent_count >= count:
+                break
+            if interval is not None:
+                next_send_at += interval
+                delay = next_send_at - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                else:
+                    next_send_at = time.monotonic()
     except KeyboardInterrupt:
         print("\nArret demande.")
     return sent_count
@@ -159,7 +198,10 @@ def build_argument_parser():
         "--count",
         type=positive_int,
         default=None,
-        help=f"nombre de transactions (défaut : {DEFAULT_COUNT}, sans limite en continu)",
+        help=(
+            f"nombre de transactions (défaut : {DEFAULT_COUNT}; "
+            "flux continu : sans limite)"
+        ),
     )
     parser.add_argument(
         "--seed",
@@ -168,12 +210,15 @@ def build_argument_parser():
         help=f"graine de génération reproductible (défaut : {DEFAULT_SEED})",
     )
     parser.add_argument(
-        "--continuous", action="store_true",
-        help="flux continu horodaté en temps réel, jusqu'à Ctrl+C",
+        "--continuous",
+        action="store_true",
+        help="publie un flux jusqu'à Ctrl+C ou SIGTERM",
     )
     parser.add_argument(
-        "--rate", type=float, default=DEFAULT_RATE,
-        help=f"transactions par seconde en continu (défaut : {DEFAULT_RATE})",
+        "--rate",
+        type=float,
+        default=DEFAULT_RATE,
+        help=f"cadence en transactions/seconde pour --continuous (défaut : {DEFAULT_RATE})",
     )
     parser.add_argument(
         "--output", type=Path,
@@ -206,7 +251,14 @@ def stream_to_file(path, transactions, rate, count, should_stop):
             output.write(json.dumps(transaction) + "\n")
             output.flush()
 
-        return stream_transactions(emit, transactions, rate, count, should_stop)
+        return stream_transactions(
+            emit,
+            transactions,
+            rate,
+            count,
+            should_stop,
+            allow_unthrottled=True,
+        )
 
 
 def main(argv=None):
@@ -214,38 +266,69 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.output and not args.continuous:
         parser.error("--output s'utilise avec --continuous")
+    if args.continuous and (
+        not math.isfinite(args.rate)
+        or args.rate < 0
+        or (args.rate == 0 and not args.output)
+    ):
+        parser.error("--rate doit être positif pour un flux Kafka")
 
-    stop_requested = []
-    if args.continuous:
-        signal.signal(signal.SIGTERM, lambda *_: stop_requested.append(True))
-        live = iter_live_transactions(
-            args.seed, args.invalid_rate, args.duplicate_rate)
-
-        def should_stop():
-            return bool(stop_requested)
-
-        if args.output:
-            print(f"Flux continu vers {args.output} (Ctrl+C pour arreter)...")
-            sent_count = stream_to_file(
-                args.output, live, args.rate, args.count, should_stop)
-            print(f"{sent_count} transactions ecrites.")
-            return 0
-
-    producer = build_kafka_producer()
+    stop_requested = [False]
+    previous_sigterm_handler = None
+    producer = None
     try:
+        if args.continuous:
+            previous_sigterm_handler = signal.getsignal(signal.SIGTERM)
+            signal.signal(
+                signal.SIGTERM,
+                lambda *_: stop_requested.__setitem__(0, True),
+            )
+            live = iter_live_transactions(
+                args.seed,
+                args.invalid_rate,
+                args.duplicate_rate,
+            )
+
+            if args.output:
+                print(f"Flux continu vers {args.output} (Ctrl+C pour arreter)...")
+                sent_count = stream_to_file(
+                    args.output,
+                    live,
+                    args.rate,
+                    args.count,
+                    lambda: stop_requested[0],
+                )
+                print(f"{sent_count} transactions ecrites.")
+                return 0
+
+        producer = build_kafka_producer()
         print(
             f"Attente de Kafka sur {BOOTSTRAP_SERVERS} "
             f"(délai maximal : {KAFKA_READY_TIMEOUT_SECONDS} s)..."
         )
         wait_for_kafka(producer)
         if args.continuous:
+            print(
+                f"Flux continu vers Kafka (topic: {TOPIC}, cadence: "
+                f"{args.rate:g}/s, seed: {args.seed}). Arrêt avec Ctrl+C."
+            )
+
             def emit(transaction):
-                producer.send(
+                future = producer.send(
                     TOPIC, key=transaction["customer_id_hash"], value=transaction
-                ).add_errback(lambda error: print(f"Echec d'envoi : {error}"))
+                )
+                future.add_errback(
+                    lambda error: print(f"Echec d'envoi : {error}")
+                )
+                return future
 
             sent_count = stream_transactions(
-                emit, live, args.rate, args.count, should_stop)
+                emit,
+                live,
+                args.rate,
+                args.count,
+                lambda: stop_requested[0],
+            )
             producer.flush(timeout=60)
         else:
             count = args.count or DEFAULT_COUNT
@@ -263,7 +346,10 @@ def main(argv=None):
         print("\nInterruption demandee; fermeture du producteur Kafka.")
         return 130
     finally:
-        producer.close(timeout=60)
+        if previous_sigterm_handler is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm_handler)
+        if producer is not None:
+            producer.close(timeout=60)
 
 
 if __name__ == "__main__":

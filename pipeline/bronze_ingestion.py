@@ -128,9 +128,13 @@ def ingest_kafka(max_messages: int = 200_000) -> int:
     return added
 
 
-def ingest_rates(currencies=None) -> int:
-    rows = load_exchange_rate_rows(currencies or schema.CURRENCIES,
-                                   fallback_path=DEFAULT_FALLBACK_PATH)
+def ingest_rates(currencies=None, demo_approximate_rates=False) -> int:
+    options = (
+        {"fallback_path": DEFAULT_FALLBACK_PATH}
+        if demo_approximate_rates
+        else {}
+    )
+    rows = load_exchange_rate_rows(currencies or schema.CURRENCIES, **options)
     frame = pd.DataFrame(rows)
     added = lake.upsert("bronze.exchange_rates_raw", frame,
                         ["rate_date", "base_currency", "target_currency", "source"], update=False)
@@ -142,10 +146,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Ingestion vers la couche Bronze.")
     parser.add_argument("--source", choices=["all", "history", "kafka", "file", "rates"], default="all")
     parser.add_argument("--file", help="fichier JSONL (source=file) ou CSV (source=history)")
+    parser.add_argument(
+        "--demo-approximate-rates",
+        action="store_true",
+        help="autorise les taux locaux approximatifs pour une démonstration hors réseau",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     if args.source in ("all", "rates"):
-        ingest_rates()
+        ingest_rates(demo_approximate_rates=args.demo_approximate_rates)
     if args.source in ("all", "history"):
         ingest_history(args.file if args.source == "history" else None)
     if args.source in ("all", "kafka"):

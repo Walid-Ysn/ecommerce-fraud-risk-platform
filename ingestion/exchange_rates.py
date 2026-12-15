@@ -4,6 +4,8 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import warnings
+import warnings
 
 import requests
 
@@ -216,11 +218,7 @@ def load_exchange_rate_rows(
     now=None,
     fallback_path=None,
 ):
-    """Fetch dated EUR-base rates.
-
-    Order: API, then a fresh valid cache, then (only if ``fallback_path`` is
-    given) the versioned local sample rates, clearly tagged in ``source``.
-    """
+    """Fetch dated EUR-base rates; approximate fallback is opt-in for demos."""
     if max_cache_age < timedelta(0):
         raise ValueError("max_cache_age must not be negative")
     if timeout <= 0:
@@ -255,13 +253,23 @@ def load_exchange_rate_rows(
                     f"fresh local cache. API error: {api_error}; "
                     f"cache error: {cache_error}"
                 ) from api_error
-            with Path(fallback_path).open("r", encoding="utf-8") as fallback_file:
-                payload = _validate_payload(
-                    json.load(fallback_file), required_currencies)
+            try:
+                with Path(fallback_path).open("r", encoding="utf-8") as file:
+                    payload = _validate_payload(
+                        json.load(file),
+                        required_currencies,
+                    )
+            except (OSError, ValueError, ExchangeRateError) as fallback_error:
+                raise ExchangeRateError(
+                    "Could not obtain valid rates from Frankfurter, cache, or "
+                    f"the explicit demo fallback. Fallback error: {fallback_error}"
+                ) from api_error
             source = "local-sample-fallback"
-            print(
-                "ATTENTION : API et cache indisponibles; taux locaux "
-                f"approximatifs utilises (dates du {payload['date']})."
+            warnings.warn(
+                "Using approximate local sample exchange rates for demonstration "
+                "only; do not use these results for business decisions.",
+                RuntimeWarning,
+                stacklevel=2,
             )
         else:
             source = "api.frankfurter.dev-cache"

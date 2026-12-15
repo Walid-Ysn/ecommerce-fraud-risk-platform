@@ -1,9 +1,25 @@
+import argparse
 import logging
 from decimal import Decimal, ROUND_HALF_UP
 
 from deltalake import write_deltalake
 import pandas as pd
 import pyarrow as pa
+
+
+def build_argument_parser():
+    parser = argparse.ArgumentParser(
+        description="Exécute le pipeline Lakehouse Bronze, Silver, Gold et ML."
+    )
+    parser.add_argument(
+        "--demo-approximate-rates",
+        action="store_true",
+        help=(
+            "autorise explicitement des taux locaux approximatifs uniquement "
+            "pour une démonstration hors réseau"
+        ),
+    )
+    return parser
 
 
 def create_silver_transactions(tx_rows, fx_rows):
@@ -63,8 +79,9 @@ def write_delta_table(path, dataframe):
                     mode="overwrite", schema_mode="overwrite")
 
 
-def main():
+def main(argv=None):
     """Chaîne batch complète : Bronze -> Silver -> Gold -> modèle -> scores -> cube."""
+    args = build_argument_parser().parse_args(argv)
     from common import config, lake
     from ml import train_model
     from ml.features import current_model_info
@@ -73,7 +90,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     log = logging.getLogger("medallion")
 
-    bronze_ingestion.ingest_rates()
+    bronze_ingestion.ingest_rates(
+        demo_approximate_rates=args.demo_approximate_rates
+    )
     if not config.history_csv().exists():
         from ingestion import generate_history
         generate_history.main(["--output", str(config.history_csv())])

@@ -4,7 +4,11 @@ import unittest
 from pathlib import Path
 
 from pipeline_medallion import create_silver_transactions
-from ingestion.load_history import HistoryCsvError, load_history_csv
+from ingestion.load_history import (
+    HistoryCsvError,
+    load_history_csv,
+    with_ingestion_metadata,
+)
 
 
 SAMPLE_CSV = (
@@ -131,6 +135,21 @@ class LoadHistoryTests(unittest.TestCase):
         replay = load_history_csv(SAMPLE_CSV)
 
         self.assertEqual(first_load, replay)
+
+    def test_ingestion_metadata_copies_rows_and_uses_one_timestamp(self):
+        transactions = load_history_csv(SAMPLE_CSV)
+        stamped = list(
+            with_ingestion_metadata(
+                transactions,
+                "2026-12-14T10:00:00Z",
+            )
+        )
+
+        self.assertEqual(len(stamped), len(transactions))
+        self.assertTrue(
+            all(row["ingestion_ts"] == "2026-12-14T10:00:00Z" for row in stamped)
+        )
+        self.assertNotIn("ingestion_ts", transactions[0])
 
 
 if __name__ == "__main__":

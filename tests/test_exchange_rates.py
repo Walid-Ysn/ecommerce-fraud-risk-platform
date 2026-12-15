@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+import warnings
 
 import requests
 
@@ -151,6 +152,33 @@ class ExchangeRateTests(unittest.TestCase):
                     cache_path=self.cache_path,
                     now=FIXED_NOW,
                 )
+
+    def test_uses_approximate_fallback_only_when_explicitly_enabled(self):
+        fallback_path = (
+            Path(__file__).resolve().parents[1]
+            / "data"
+            / "sample"
+            / "exchange_rates_fallback.json"
+        )
+        with patch(
+            "ingestion.exchange_rates.requests.get",
+            side_effect=requests.ConnectionError("offline"),
+        ):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                rows = load_exchange_rate_rows(
+                    {"USD", "EUR"},
+                    cache_path=self.cache_path,
+                    now=FIXED_NOW,
+                    fallback_path=fallback_path,
+                )
+
+        usd = next(row for row in rows if row["target_currency"] == "USD")
+        self.assertEqual(usd["source"], "local-sample-fallback")
+        self.assertEqual(usd["exchange_rate"], 1.10)
+        self.assertTrue(
+            any("demonstration only" in str(item.message) for item in caught)
+        )
 
     def test_rejects_invalid_rate_values(self):
         invalid_payload = {

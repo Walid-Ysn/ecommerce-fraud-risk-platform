@@ -163,13 +163,17 @@ def load_history_csv(csv_path):
 
 
 def with_ingestion_metadata(transactions, ingestion_timestamp=None):
-    """Copie les événements en ajoutant `ingestion_ts`, sans modifier la source.
-
-    À utiliser par le chargement Bronze : le contenu d'origine reste intact.
-    """
-    ingestion_timestamp = ingestion_timestamp or datetime.now(timezone.utc).isoformat()
-    return [{**transaction, "ingestion_ts": ingestion_timestamp}
-            for transaction in transactions]
+    """Copy events with one UTC ingestion timestamp without changing the source."""
+    if ingestion_timestamp is None:
+        ingestion_timestamp = (
+            datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
+                "+00:00", "Z"
+            )
+        )
+    return [
+        {**transaction, "ingestion_ts": ingestion_timestamp}
+        for transaction in transactions
+    ]
 
 
 def build_argument_parser():
