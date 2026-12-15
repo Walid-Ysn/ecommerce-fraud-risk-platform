@@ -163,16 +163,17 @@ def load_history_csv(csv_path):
 
 
 def with_ingestion_metadata(transactions, ingestion_timestamp=None):
-    """Yield copied events stamped with one UTC ingestion timestamp."""
+    """Copy events with one UTC ingestion timestamp without changing the source."""
     if ingestion_timestamp is None:
         ingestion_timestamp = (
             datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
                 "+00:00", "Z"
             )
         )
-
-    for transaction in transactions:
-        yield {**transaction, "ingestion_ts": ingestion_timestamp}
+    return [
+        {**transaction, "ingestion_ts": ingestion_timestamp}
+        for transaction in transactions
+    ]
 
 
 def build_argument_parser():

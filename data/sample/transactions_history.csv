@@ -1,5 +1,5 @@
-transaction_id,customer_id_hash,amount,currency,country,event_timestamp,is_fraud_simulated,schema_version,source_system
-HIST-0001,synthetic-customer-001,125.50,USD,US,2026-01-01T10:00:00Z,0,1,synthetic_csv
-HIST-0002,synthetic-customer-002,89.99,GBP,UK,2026-01-01T10:05:00Z,0,1,synthetic_csv
-HIST-0003,synthetic-customer-001,249.00,EUR,FR,2026-01-01T10:10:00Z,1,1,synthetic_csv
-HIST-0004,synthetic-customer-003,42.75,CAD,CA,2026-01-01T10:15:00Z,0,1,synthetic_csv
+transaction_id,customer_id_hash,amount,currency,country,event_timestamp,is_fraud_simulated,schema_version,source_system,payment_method,merchant_category
+HIST-0001,synthetic-customer-001,125.50,USD,US,2026-01-01T10:00:00Z,0,1,synthetic_csv,card,fashion
+HIST-0002,synthetic-customer-002,89.99,GBP,GB,2026-01-01T10:05:00Z,0,1,synthetic_csv,paypal,grocery
+HIST-0003,synthetic-customer-001,249.00,EUR,FR,2026-01-01T10:10:00Z,1,1,synthetic_csv,wallet,electronics
+HIST-0004,synthetic-customer-003,42.75,CAD,CA,2026-01-01T10:15:00Z,0,1,synthetic_csv,card,home

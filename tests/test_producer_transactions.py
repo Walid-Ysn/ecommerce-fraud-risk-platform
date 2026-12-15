@@ -26,7 +26,7 @@ class ProducerTransactionsTests(unittest.TestCase):
         self.assertEqual(DEFAULT_COUNT, 50)
         self.assertEqual(first, second)
         self.assertEqual(len(first), DEFAULT_COUNT)
-        self.assertTrue(first[0]["transaction_id"].startswith("TX-v2-"))
+        self.assertTrue(first[0]["transaction_id"].startswith("TX-v3-"))
         self.assertNotEqual(
             first[0]["transaction_id"],
             next(iter_transactions(count=1, seed=456))["transaction_id"],
@@ -93,7 +93,7 @@ class ProducerTransactionsTests(unittest.TestCase):
         )
         self.assertTrue(
             all(
-                event["transaction_id"].startswith("TX-v2-live-test-run-")
+                event["transaction_id"].startswith("TX-v3-live-test-run-")
                 for event in events
             )
         )

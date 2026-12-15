@@ -1,67 +1,60 @@
-"""Generate a reproducible synthetic CSV history matching the current event schema."""
+"""Génère l'historique batch synthétique (pour l'analyse et l'entraînement).
+
+    python -m ingestion.generate_history --rows 60000 --days 90 --seed 7
+
+Les mêmes paramètres produisent exactement le même fichier. Le fichier n'est pas
+versionné : c'est ce script qui l'est.
+"""
 import argparse
 import csv
 from datetime import datetime, timedelta, timezone
-from itertools import chain
 from pathlib import Path
 import random
 
-from producer_transactions import iter_transactions
+from ingestion.load_history import load_history_csv
+from ingestion.synthetic import TransactionFactory
 
-
-DEFAULT_ROWS = 60_000
-DEFAULT_DAYS = 90
-DEFAULT_SEED = 7
-HISTORY_END = datetime(2026, 12, 1, tzinfo=timezone.utc)
 DEFAULT_OUTPUT = (
     Path(__file__).resolve().parents[1]
     / "data"
     / "history"
     / "transactions_history_v1.csv"
 )
+HISTORY_END = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
-def iter_history(rows=DEFAULT_ROWS, days=DEFAULT_DAYS, seed=DEFAULT_SEED):
+def iter_history(rows=60_000, days=90, seed=7):
     if rows < 1 or days < 1:
         raise ValueError("rows and days must be positive integers")
-
-    start = HISTORY_END - timedelta(days=days)
     time_rng = random.Random(seed + 1)
-    moments = sorted(
-        start + timedelta(seconds=time_rng.randrange(days * 86400))
-        for _ in range(rows)
-    )
+    start = HISTORY_END - timedelta(days=days)
+    moments = []
+    for _ in range(rows):
+        moment = start + timedelta(seconds=time_rng.randrange(days * 86400))
+        if moment.hour < 6 and time_rng.random() < 0.6:   # moins d'achats la nuit
+            moment = moment.replace(hour=time_rng.randint(8, 22))
+        moments.append(moment)
 
-    for index, (event, moment) in enumerate(
-        zip(iter_transactions(rows, seed), moments), start=1
-    ):
-        event["transaction_id"] = f"HIST-v1-{seed}-{index:09d}"
-        event["event_timestamp"] = (
-            moment.isoformat(timespec="seconds").replace("+00:00", "Z")
-        )
-        event["source_system"] = "history_csv"
-        yield event
+    factory = TransactionFactory(seed, source_system="history_csv", shift_night=True)
+    events = [
+        factory.create(f"HIST-v1-{seed}-{index:09d}", moment)
+        for index, moment in enumerate(sorted(moments), start=1)
+    ]
+    return sorted(events, key=lambda e: (e["event_timestamp"], e["transaction_id"]))
 
 
 def write_history(path, events):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    iterator = iter(events)
-    first_event = next(iterator, None)
-    if first_event is None:
+    events = list(events)
+    if not events:
         raise ValueError("events must contain at least one transaction")
 
-    event_count = 0
-    fraud_count = 0
     with path.open("w", encoding="utf-8", newline="") as output:
-        writer = csv.DictWriter(output, fieldnames=list(first_event))
+        writer = csv.DictWriter(output, fieldnames=list(events[0]))
         writer.writeheader()
-        for event in chain((first_event,), iterator):
-            writer.writerow(event)
-            event_count += 1
-            fraud_count += int(event["is_fraud_simulated"])
-
-    return event_count, fraud_count
+        writer.writerows(events)
+    return path
 
 
 def positive_int(value):
@@ -72,26 +65,21 @@ def positive_int(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Generate a reproducible synthetic transaction history CSV."
-    )
-    parser.add_argument("--rows", type=positive_int, default=DEFAULT_ROWS)
-    parser.add_argument("--days", type=positive_int, default=DEFAULT_DAYS)
-    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser = argparse.ArgumentParser(description="Génère un historique synthétique.")
+    parser.add_argument("--rows", type=positive_int, default=60_000)
+    parser.add_argument("--days", type=positive_int, default=90)
+    parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
 
-    event_count, fraud_count = write_history(
-        args.output,
-        iter_history(args.rows, args.days, args.seed),
-    )
-    fraud_percentage = 100 * fraud_count / event_count
-    print(
-        f"{event_count} transactions écrites dans {args.output} "
-        f"({fraud_percentage:.2f}% de fraudes simulées)."
-    )
-    return 0
+    events = iter_history(args.rows, args.days, args.seed)
+    write_history(args.output, events)
+    checked = load_history_csv(args.output)    # même contrat que tout CSV chargé
+    frauds = sum(event["is_fraud_simulated"] for event in checked)
+    print(f"{len(checked)} transactions écrites dans {args.output} "
+          f"({frauds / len(checked):.2%} de fraudes simulées).")
+    return len(checked)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

@@ -11,11 +11,11 @@ class GenerateHistoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             first_path = Path(temp_dir) / "first.csv"
             replay_path = Path(temp_dir) / "replay.csv"
-            first_stats = write_history(
+            first_result = write_history(
                 first_path,
                 iter_history(rows=100, days=30, seed=9),
             )
-            replay_stats = write_history(
+            replay_result = write_history(
                 replay_path,
                 iter_history(rows=100, days=30, seed=9),
             )
@@ -24,10 +24,8 @@ class GenerateHistoryTests(unittest.TestCase):
             replay_bytes = replay_path.read_bytes()
             events = load_history_csv(first_path)
 
-        self.assertEqual(first_stats[0], 100)
-        self.assertGreaterEqual(first_stats[1], 0)
-        self.assertLessEqual(first_stats[1], 100)
-        self.assertEqual(replay_stats, first_stats)
+        self.assertEqual(first_result, first_path)
+        self.assertEqual(replay_result, replay_path)
         self.assertEqual(first_bytes, replay_bytes)
         self.assertEqual(len(events), 100)
         self.assertEqual(

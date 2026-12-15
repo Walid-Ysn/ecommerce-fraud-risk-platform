@@ -6,11 +6,11 @@ from unittest.mock import patch
 import pandas as pd
 from deltalake import DeltaTable
 
+from pipeline import bronze_ingestion
 from pipeline_medallion import (
     build_argument_parser,
     create_gold_kpis,
     create_silver_transactions,
-    get_exchange_rate_rows,
     write_delta_table,
 )
 
@@ -24,12 +24,20 @@ class MedallionPipelineTests(unittest.TestCase):
         )
 
     def test_rate_loader_receives_fallback_only_when_demo_flag_is_set(self):
-        with patch("pipeline_medallion.load_exchange_rate_rows") as loader:
-            get_exchange_rate_rows({"USD"})
+        with patch(
+            "pipeline.bronze_ingestion.load_exchange_rate_rows",
+            return_value=[{"target_currency": "USD", "source": "api"}],
+        ) as loader:
+            with patch("pipeline.bronze_ingestion.lake.upsert", return_value=1):
+                bronze_ingestion.ingest_rates({"USD"})
             loader.assert_called_once_with({"USD"})
 
             loader.reset_mock()
-            get_exchange_rate_rows({"USD"}, demo_approximate_rates=True)
+            with patch("pipeline.bronze_ingestion.lake.upsert", return_value=1):
+                bronze_ingestion.ingest_rates(
+                    {"USD"},
+                    demo_approximate_rates=True,
+                )
             self.assertEqual(loader.call_count, 1)
             self.assertEqual(loader.call_args.args, ({"USD"},))
             self.assertEqual(
