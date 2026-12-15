@@ -4,6 +4,12 @@ Ce prototype (MVP) valide la faisabilité technique d'une chaîne décisionnelle
 
 ---
 
+## Partie M2 : Lakehouse, qualité et modèle
+
+Double-cliquer `lancer_m2.bat` (Docker Desktop démarré). Détails :
+[docs/LAKEHOUSE_M2.md](docs/LAKEHOUSE_M2.md) (tables, qualité, lancement) et
+[docs/MODELE_M2.md](docs/MODELE_M2.md) (métriques et limites).
+
 ## 🏗️ Architecture du MVP
 
 ```text
@@ -166,7 +172,7 @@ Le CSV doit inclure `transaction_id`, `customer_id_hash`, `amount`, `currency`, 
 
 Un historique plus grand se génère avec `python -m ingestion.generate_history` (voir [docs/INGESTION_M1.md](docs/INGESTION_M1.md)).
 
-**Limite d’intégration actuelle :** ce lecteur valide et charge les événements en mémoire; il n’écrit pas de Delta. Le pipeline MVP actuel lit Kafka et écrit `lakehouse/bronze/transactions` en mode overwrite. Il ne consomme donc pas encore le CSV historique. Hiba devra intégrer explicitement ces événements au chemin batch/à la Bronze, puis réconcilier batch et stream sans écraser les données. Le lecteur et son contrat n’annoncent pas cette intégration comme déjà opérationnelle.
+**Intégration :** ce lecteur seul valide et charge les événements en mémoire. L'écriture du CSV en Delta, sans écrasement, et la réconciliation batch / temps réel sont faites par la partie M2 ([docs/LAKEHOUSE_M2.md](docs/LAKEHOUSE_M2.md)).
 
 ### Vérifier les contrats et l’ingestion
 Pour vérifier les transformations et les contrats sans écrire dans le Lakehouse, exécutez les tests :
@@ -182,7 +188,7 @@ Pour vérifier les transformations et les contrats sans écrire dans le Lakehous
 
 Le test d’intégration vérifie que les événements synthétiques du producteur et ceux du CSV partagent les champs requis par Silver, et qu’ils peuvent traverser la même transformation avec des taux couvrants. Pour un essai Kafka réel, démarrez le broker, vérifiez `docker compose ps`, puis lancez le producteur avec un seed distinct pour créer un nouveau lot. Le producteur attend le broker et confirme la livraison; les tests unitaires couvrent également le timeout et les erreurs réseau simulées.
 
-Ce scénario valide les interfaces, pas une réconciliation Lambda opérationnelle : le pipeline courant lit Kafka seulement, tandis que le CSV est chargé en mémoire. Le script `pipeline_medallion.py` remplace ses tables Bronze/Silver/Gold en mode `overwrite`; vérifiez l’état des données Kafka et Lakehouse avant de le lancer. Ne lancez pas ce script pour un simple test des contrats.
+Ce scénario valide les interfaces. La chaîne complète (CSV historique et flux Kafka) se lance avec `pipeline_medallion.py` : Bronze est alimentée de façon incrémentale, Silver et Gold sont reconstruites.
 
 ---
 
