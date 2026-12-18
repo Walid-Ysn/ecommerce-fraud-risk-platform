@@ -4,7 +4,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
-lakehouse/
 data/cache/
 .venv/
 cdc*.md
