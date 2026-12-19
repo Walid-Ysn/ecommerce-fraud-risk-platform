@@ -1,0 +1,6 @@
+# Partie M3 : ajouté à requirements-m2.txt dans les images Docker.
+mlflow-skinny==2.19.0
+psycopg2-binary==2.9.10
+SQLAlchemy==2.0.36
+prometheus-client==0.21.1
+PyYAML==6.0.2
