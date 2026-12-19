@@ -1,0 +1,112 @@
+# Catalogue : partie écrite à la main. Le schéma, les volumes et les dates sont lus
+# dans les tables Delta par governance/catalog.py.
+# classification : interne | pseudonyme (donnée personnelle pseudonymisée) | public
+tables:
+  bronze.batch_history_raw:
+    description: Historique CSV tel que reçu, avec source et date d'ingestion
+    owner: Membre 1 (ingestion)
+    classification: pseudonyme
+    retention: jeu d'entraînement versionné, régénérable
+    readers: ingenieur
+    sources: [fichier historique synthétique]
+  bronze.transactions_raw:
+    description: Messages Kafka bruts, même illisibles
+    owner: Membre 1 (ingestion)
+    classification: pseudonyme
+    retention: 90 jours
+    readers: ingenieur
+    sources: [topic Kafka transactions]
+  bronze.exchange_rates_raw:
+    description: Taux de change reçus de Frankfurter ou du jeu local de secours
+    owner: Membre 1 (ingestion)
+    classification: public
+    retention: illimitée
+    readers: ingenieur
+    sources: [API Frankfurter]
+  silver.transactions_clean:
+    description: Transactions typées, contrôlées et dédupliquées
+    owner: Membre 2 (lakehouse)
+    classification: pseudonyme
+    retention: reconstruite depuis Bronze
+    readers: ingenieur
+    sources: [bronze.batch_history_raw, bronze.transactions_raw]
+  silver.transactions_enriched:
+    description: Transactions converties en EUR avec le taux appliqué
+    owner: Membre 2 (lakehouse)
+    classification: pseudonyme
+    retention: reconstruite depuis Bronze
+    readers: ingenieur
+    sources: [silver.transactions_clean, silver.exchange_rates]
+  silver.transactions_rejected:
+    description: Lignes refusées avec leur motif (quarantaine)
+    owner: Membre 2 (lakehouse)
+    classification: pseudonyme
+    retention: 90 jours
+    readers: ingenieur
+    sources: [bronze.batch_history_raw, bronze.transactions_raw]
+  silver.exchange_rates:
+    description: Un taux par date et devise
+    owner: Membre 2 (lakehouse)
+    classification: public
+    retention: reconstruite depuis Bronze
+    readers: ingenieur
+    sources: [bronze.exchange_rates_raw]
+  gold.transaction_features:
+    description: Variables prédictives calculées sans information du futur
+    owner: Membre 2 (ML)
+    classification: pseudonyme
+    retention: reconstruite depuis Silver
+    readers: ingenieur
+    sources: [silver.transactions_enriched]
+  gold.fraud_scoring:
+    description: Score, décision et version du modèle par transaction
+    owner: Membre 2 (ML)
+    classification: pseudonyme
+    retention: reconstruite depuis Gold
+    readers: ingenieur, analyste
+    sources: [gold.transaction_features, modèle publié]
+  gold.kpi_transactions:
+    description: KPI par jour, pays, devise, segment et canal
+    owner: Membre 2 (lakehouse)
+    classification: interne
+    retention: reconstruite depuis Gold
+    readers: ingenieur, analyste
+    sources: [gold.transaction_features, gold.fraud_scoring]
+  gold.customer_risk_features:
+    description: Profil et score de risque par client sur 30 jours
+    owner: Membre 2 (ML)
+    classification: pseudonyme
+    retention: reconstruite depuis Gold
+    readers: ingenieur, analyste
+    sources: [gold.transaction_features, gold.fraud_scoring]
+  gold.cube_transactions:
+    description: Cube Spark SQL mois x pays x devise x segment
+    owner: Membre 2 (analytics)
+    classification: interne
+    retention: reconstruite depuis Gold
+    readers: ingenieur, analyste
+    sources: [gold.transaction_features]
+  gold.reconciliation:
+    description: Comparaison quotidienne des chemins batch et temps réel
+    owner: Membre 2 (lakehouse)
+    classification: interne
+    retention: reconstruite à chaque scoring
+    readers: ingenieur, analyste
+    sources: [gold.transaction_features, gold.fraud_scoring]
+columns:
+  transaction_id: Identifiant stable de la transaction
+  customer_id_hash: Pseudonyme du client (HMAC-SHA256 tronqué) - donnée personnelle
+  event_timestamp: Date de la transaction (UTC)
+  amount: Montant dans la devise d'origine
+  currency: Devise ISO 4217
+  country: Pays ISO 3166-1
+  amount_eur: Montant converti en euros
+  exchange_rate: Taux appliqué (unités de devise pour 1 EUR)
+  payment_method: Moyen de paiement
+  merchant_category: Catégorie du marchand
+  is_fraud_simulated: Label simulé, jamais utilisé comme variable
+  raw_payload: Message d'origine (champs personnels directs retirés)
+  ingestion_timestamp: Date d'arrivée dans Bronze
+  rejection_reason: Motif de mise en quarantaine
+  score: Probabilité de fraude donnée par le modèle
+  risk_score: Score de risque client de 0 à 100
