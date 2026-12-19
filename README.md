@@ -4,6 +4,13 @@ Ce prototype (MVP) valide la faisabilité technique d'une chaîne décisionnelle
 
 ---
 
+## Partie M3 : plateforme complète (Airflow, MLflow, Superset, Grafana, RGPD)
+
+Docker Desktop démarré, double-cliquer `lancer_m3.bat`. Détails :
+[docs/PLATEFORME_M3.md](docs/PLATEFORME_M3.md),
+[docs/GOUVERNANCE_RGPD.md](docs/GOUVERNANCE_RGPD.md),
+[docs/RAPPORT_SOUTENANCE.md](docs/RAPPORT_SOUTENANCE.md).
+
 ## Partie M2 : Lakehouse, qualité et modèle
 
 Double-cliquer `lancer_m2.bat` (Docker Desktop démarré). Détails :
