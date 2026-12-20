@@ -11,7 +11,7 @@ echo [2/3] Demarrage de la plateforme complete...
 docker compose --profile full up -d --build
 if errorlevel 1 goto erreur
 echo [3/3] Verification de bout en bout...
-docker compose --profile verif run --rm --build verification
+docker compose --profile full --profile verif run --rm --build verification
 if errorlevel 1 goto erreur
 echo TERMINE AVEC SUCCES
 echo Ports par defaut : Airflow 8080, MLflow 5000, Superset 8088, Grafana 3000

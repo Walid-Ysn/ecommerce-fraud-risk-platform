@@ -7,7 +7,7 @@ Double-cliquer `lancer_m3.bat`, ou en PowerShell à la racine du projet :
 ```powershell
 py -3.11 scripts\preparer_env.py          # une seule fois : crée .env
 docker compose --profile full up -d --build
-docker compose --profile verif run --rm --build verification
+docker compose --profile full --profile verif run --rm --build verification
 docker compose --profile full ps
 ```
 

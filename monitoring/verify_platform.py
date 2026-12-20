@@ -1,6 +1,6 @@
 """Vérifie la plateforme complète après son démarrage.
 
-    docker compose --profile verif run --rm verification
+    docker compose --profile full --profile verif run --rm verification
 
 Attend le premier run du DAG, puis contrôle MLflow, la base de restitution et ses
 droits, Superset, Prometheus et Grafana. Code de sortie 1 si un contrôle échoue.

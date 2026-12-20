@@ -10,7 +10,11 @@ from unittest import mock
 import pandas as pd
 
 try:
-    import yaml  # noqa: F401  (dépendances de requirements-m3.txt)
+    import yaml
+except ImportError:
+    yaml = None
+
+try:
     from governance import catalog, erase, retention
     from serving import publish
 except ImportError:                                  # environnement M1 seul
@@ -80,6 +84,29 @@ class PublishTest(unittest.TestCase):
 
 
 class ConfigurationTest(unittest.TestCase):
+    @unittest.skipIf(yaml is None, "PyYAML non installé (requirements-m3.txt)")
+    def test_compose_declares_full_platform_and_verification_contract(self):
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        services = compose["services"]
+        required = {
+            "postgres", "kafka", "kafka-connect", "producer", "pipeline", "speed",
+            "airflow-init", "airflow-webserver", "airflow-scheduler", "mlflow",
+            "superset-init", "superset", "exporter", "prometheus", "grafana", "verification",
+        }
+        self.assertTrue(required.issubset(services))
+        full_services = {name for name, service in services.items()
+                         if "full" in service.get("profiles", [])}
+        self.assertTrue(required - {"verification", "kafka", "kafka-connect"} <= full_services)
+        self.assertIn("verif", services["verification"]["profiles"])
+        self.assertTrue({"airflow-webserver", "mlflow", "superset", "prometheus", "grafana"}
+                        <= set(services["verification"]["depends_on"]))
+        env = services["verification"]["environment"]
+        self.assertIn("SUPERSET_VIEWER_PASSWORD", env)
+        self.assertIn("GRAFANA_ADMIN_PASSWORD", env)
+        launcher = (ROOT / "lancer_m3.bat").read_text(encoding="utf-8")
+        self.assertIn("%%S in (producer speed mlflow airflow-init superset-init)", launcher)
+        self.assertIn("--profile full --profile verif run --rm --build verification", launcher)
+
     def test_dag_tasks_call_existing_modules(self):
         tree = ast.parse((ROOT / "dags" / "fraud_pipeline.py").read_text(encoding="utf-8"))
         modules = [word for node in ast.walk(tree)
