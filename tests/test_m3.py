@@ -100,6 +100,12 @@ class ConfigurationTest(unittest.TestCase):
         self.assertIn("verif", services["verification"]["profiles"])
         self.assertTrue({"airflow-webserver", "mlflow", "superset", "prometheus", "grafana"}
                         <= set(services["verification"]["depends_on"]))
+        airflow_init = services["airflow-init"]["command"][2]
+        self.assertLess(airflow_init.index("airflow sync-perm"),
+                        airflow_init.index("airflow users create --username analyste"))
+        self.assertIn("$$AIRFLOW_VIEWER_PASSWORD", airflow_init)
+        self.assertIn("$$MLFLOW_BACKEND_STORE_URI", services["mlflow"]["command"])
+        self.assertIn("$$SUPERSET_ADMIN_USER", services["superset-init"]["command"][2])
         env = services["verification"]["environment"]
         self.assertIn("SUPERSET_VIEWER_PASSWORD", env)
         self.assertIn("GRAFANA_ADMIN_PASSWORD", env)

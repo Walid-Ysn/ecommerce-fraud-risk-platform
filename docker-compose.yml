@@ -171,11 +171,12 @@ services:
       - -ec
       - |
         airflow db migrate
+        airflow sync-perm
         if ! airflow users list --output json | grep -Fq '"username": "admin"'; then
-          airflow users create --username admin --firstname Projet --lastname Admin --role Admin --email admin@example.invalid --password "$AIRFLOW_ADMIN_PASSWORD"
+          airflow users create --username admin --firstname Projet --lastname Admin --role Admin --email admin@example.invalid --password "$$AIRFLOW_ADMIN_PASSWORD"
         fi
         if ! airflow users list --output json | grep -Fq '"username": "analyste"'; then
-          airflow users create --username analyste --firstname Projet --lastname Analyste --role Viewer --email analyste@example.invalid --password "$AIRFLOW_VIEWER_PASSWORD"
+          airflow users create --username analyste --firstname Projet --lastname Analyste --role Viewer --email analyste@example.invalid --password "$$AIRFLOW_VIEWER_PASSWORD"
         fi
     restart: "no"
 
@@ -226,8 +227,8 @@ services:
       MLFLOW_DEFAULT_ARTIFACT_ROOT: /mlartifacts
     command: >
       sh -ec 'mlflow server --host 0.0.0.0 --port 5000
-      --backend-store-uri "$MLFLOW_BACKEND_STORE_URI"
-      --default-artifact-root "$MLFLOW_DEFAULT_ARTIFACT_ROOT"'
+      --backend-store-uri "$$MLFLOW_BACKEND_STORE_URI"
+      --default-artifact-root "$$MLFLOW_DEFAULT_ARTIFACT_ROOT"'
     volumes:
       - mlflow_artifacts:/mlartifacts
     ports:
@@ -263,8 +264,8 @@ services:
       - -ec
       - |
         superset db upgrade
-        if ! superset fab list-users | grep -Fq "$SUPERSET_ADMIN_USER"; then
-          superset fab create-admin --username "$SUPERSET_ADMIN_USER" --firstname Projet --lastname Admin --email admin@example.invalid --password "$SUPERSET_ADMIN_PASSWORD"
+        if ! superset fab list-users | grep -Fq "$$SUPERSET_ADMIN_USER"; then
+          superset fab create-admin --username "$$SUPERSET_ADMIN_USER" --firstname Projet --lastname Admin --email admin@example.invalid --password "$$SUPERSET_ADMIN_PASSWORD"
         fi
         superset init
         python /app/provision/wait_for_tables.py
