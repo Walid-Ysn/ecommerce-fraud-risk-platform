@@ -1,0 +1,6 @@
+{
+  "comment": "Taux de SECOURS approximatifs saisis à la main (1 EUR = x devise). Ce ne sont pas des cotations officielles; utilisés seulement si l'API et le cache sont indisponibles.",
+  "date": "2026-12-11",
+  "base": "EUR",
+  "rates": {"USD": 1.10, "GBP": 0.85, "JPY": 170.0, "CHF": 0.95, "CAD": 1.50}
+}

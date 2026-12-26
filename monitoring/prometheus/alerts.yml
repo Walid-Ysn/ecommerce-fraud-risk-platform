@@ -1,0 +1,19 @@
+groups:
+  - name: plateforme
+    rules:
+      - alert: ComposantIndisponible
+        expr: platform_component_up == 0
+        for: 2m
+        annotations: {summary: "{{ $labels.component }} ne répond pas"}
+      - alert: RetardTempsReel
+        expr: kafka_consumer_lag{consumer="temps_reel"} > 500
+        for: 5m
+        annotations: {summary: "Le chemin temps réel prend du retard"}
+      - alert: DagEnEchec
+        expr: airflow_dag_last_run_success == 0
+        for: 1m
+        annotations: {summary: "Le dernier run de {{ $labels.dag }} a échoué"}
+      - alert: GoldPerimee
+        expr: lakehouse_table_age_seconds{table="gold.kpi_transactions"} > 93600
+        for: 5m
+        annotations: {summary: "Les KPI Gold ont plus de 26 heures"}
