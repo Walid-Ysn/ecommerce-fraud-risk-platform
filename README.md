@@ -70,6 +70,7 @@ La fraude au paiement en e-commerce représente un défi décisionnel typiquemen
 [exporter :9108 (Kafka, Delta, Airflow, MLflow)] ──► [Prometheus v2.55.1 (4 alertes)] ──► [Grafana 11.4.0 (12 panels)]
 [Apache Airflow] : DAG fraud_pipeline (13 tâches, 02:00 UTC) | gouvernance_retention (03:30) | gouvernance_effacement (manuel)
 ```
+[![Architecture diagram of walid-ysn/ecommerce-fraud-risk-platform](https://gitdiagram.com/walid-ysn/ecommerce-fraud-risk-platform/diagram.png)](https://gitdiagram.com/walid-ysn/ecommerce-fraud-risk-platform?utm_source=readme&utm_medium=picture)
 
 ### Pourquoi l'architecture Lambda ?
 * **Chemin Batch** : traite l'historique complet (60 000 transactions), reconstruit Silver/Gold de manière déterministe, alimente le cube Spark SQL et réentraîne le modèle Spark MLlib.
