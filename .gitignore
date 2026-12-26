@@ -5,11 +5,12 @@ __pycache__/
 .env.*
 !.env.example
 data/cache/
-.venv/
-cdc*.md
 data/history/
 data/inbox/*
 !data/inbox/.gitkeep
 logs/
 models/
 reports/
+.freebuff/
+.vscode/
+.cloud-attachments/
